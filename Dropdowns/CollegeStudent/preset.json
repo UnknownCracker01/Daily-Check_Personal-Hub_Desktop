@@ -8,14 +8,20 @@
       { "value": "Research", "label": "Research & Thesis", "color_token": "chart-2", "sort_order": 2 },
       { "value": "Projects", "label": "Portfolio Projects", "color_token": "chart-3", "sort_order": 3 },
       { "value": "Career", "label": "Internships & Prep", "color_token": "chart-4", "sort_order": 4 },
-      { "value": "Life", "label": "Campus & Wellness", "color_token": "chart-5", "sort_order": 5 }
+      { "value": "Open Source", "label": "Open Source & Clubs", "color_token": "accent", "sort_order": 5 },
+      { "value": "Exams", "label": "Exams & Certifications", "color_token": "warning", "sort_order": 6 },
+      { "value": "Admin", "label": "Campus Admin", "color_token": "muted", "sort_order": 7 },
+      { "value": "Life", "label": "Campus & Wellness", "color_token": "chart-5", "sort_order": 8 }
     ],
     "task_type": [
       { "value": "Assignment", "label": "Assignment", "color_token": "chart-1", "sort_order": 1 },
       { "value": "Lab", "label": "Lab / Experiment", "color_token": "chart-2", "sort_order": 2 },
       { "value": "Exam Prep", "label": "Midterm / Final Prep", "color_token": "chart-3", "sort_order": 3 },
       { "value": "Reading", "label": "Paper Reading", "color_token": "chart-4", "sort_order": 4 },
-      { "value": "Build", "label": "Project Build", "color_token": "chart-5", "sort_order": 5 }
+      { "value": "Build", "label": "Project Build", "color_token": "chart-5", "sort_order": 5 },
+      { "value": "Deliverable", "label": "Deliverable", "color_token": "accent", "sort_order": 6 },
+      { "value": "Application", "label": "Internship Application", "color_token": "warning", "sort_order": 7 },
+      { "value": "Habit", "label": "Daily Study Habit", "color_token": "success", "sort_order": 8 }
     ],
     "priority": [
       { "value": "Critical", "label": "Critical", "color_token": "danger", "sort_order": 1 },
@@ -26,51 +32,87 @@
     "status": [
       { "value": "Not Started", "label": "Not Started", "color_token": "muted", "sort_order": 1 },
       { "value": "In Progress", "label": "In Progress", "color_token": "accent", "sort_order": 2 },
-      { "value": "Blocked", "label": "Blocked", "color_token": "danger", "sort_order": 3 },
-      { "value": "In Review", "label": "Proofreading / QA", "color_token": "warning", "sort_order": 4 },
-      { "value": "Completed", "label": "Submitted", "color_token": "success", "sort_order": 5 }
+      { "value": "On Hold", "label": "On Hold", "color_token": "warning", "sort_order": 3 },
+      { "value": "Blocked", "label": "Blocked", "color_token": "danger", "sort_order": 4 },
+      { "value": "In Review", "label": "Proofreading / QA", "color_token": "chart-3", "sort_order": 5 },
+      { "value": "Completed", "label": "Completed", "color_token": "success", "sort_order": 6 },
+      { "value": "Cancelled", "label": "Cancelled", "color_token": "muted", "sort_order": 7 }
     ],
     "energy_level": [
       { "value": "High", "label": "Deep Focus", "color_token": "warning", "sort_order": 1 },
       { "value": "Medium", "label": "Steady", "color_token": "accent", "sort_order": 2 },
-      { "value": "Low", "label": "Light Reading", "color_token": "muted", "sort_order": 3 }
+      { "value": "Low", "label": "Light Reading", "color_token": "muted", "sort_order": 3 },
+      { "value": "Recovery", "label": "Review / Recovery", "color_token": "success", "sort_order": 4 }
     ],
     "preferred_time": [
-      { "value": "Morning", "label": "Morning", "color_token": "chart-1", "sort_order": 1 },
-      { "value": "Midday", "label": "Between Lectures", "color_token": "chart-2", "sort_order": 2 },
-      { "value": "Afternoon", "label": "Afternoon Lab", "color_token": "chart-3", "sort_order": 3 },
-      { "value": "Evening", "label": "Evening Study", "color_token": "chart-4", "sort_order": 4 }
+      { "value": "Early Morning", "label": "Early Morning", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Morning", "label": "Morning", "color_token": "accent", "sort_order": 2 },
+      { "value": "Midday", "label": "Between Lectures", "color_token": "chart-2", "sort_order": 3 },
+      { "value": "Afternoon", "label": "Afternoon Lab", "color_token": "chart-3", "sort_order": 4 },
+      { "value": "Evening", "label": "Evening Study", "color_token": "chart-4", "sort_order": 5 },
+      { "value": "Flexible", "label": "Flexible / Late", "color_token": "muted", "sort_order": 6 }
     ],
     "skill_category": [
-      { "value": "Core Major", "label": "Core Major", "color_token": "chart-1", "sort_order": 1 },
-      { "value": "Programming", "label": "Coding & Systems", "color_token": "chart-2", "sort_order": 2 },
-      { "value": "Research", "label": "Research Methods", "color_token": "chart-3", "sort_order": 3 },
-      { "value": "Communication", "label": "Presentations", "color_token": "chart-4", "sort_order": 4 },
-      { "value": "Career", "label": "Interview Prep", "color_token": "chart-5", "sort_order": 5 }
+      { "value": "Programming", "label": "Programming", "color_token": "chart-2", "sort_order": 1 },
+      { "value": "Systems & OS", "label": "Systems & OS", "color_token": "chart-1", "sort_order": 2 },
+      { "value": "Algorithms & DSA", "label": "Algorithms & DSA", "color_token": "accent", "sort_order": 3 },
+      { "value": "Web & Cloud", "label": "Web & Cloud", "color_token": "chart-3", "sort_order": 4 },
+      { "value": "Data & AI", "label": "Data & AI", "color_token": "success", "sort_order": 5 },
+      { "value": "Core Major", "label": "Core Major", "color_token": "warning", "sort_order": 6 },
+      { "value": "Research Methods", "label": "Research Methods", "color_token": "chart-4", "sort_order": 7 },
+      { "value": "Technical Writing", "label": "Technical Writing", "color_token": "muted", "sort_order": 8 },
+      { "value": "Career & Interviews", "label": "Career & Interviews", "color_token": "chart-5", "sort_order": 9 }
+    ],
+    "skill_status": [
+      { "value": "Active", "label": "Active", "color_token": "accent", "sort_order": 1 },
+      { "value": "Practicing", "label": "Practicing", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Maintaining", "label": "Maintaining", "color_token": "success", "sort_order": 3 },
+      { "value": "Paused", "label": "Paused", "color_token": "warning", "sort_order": 4 },
+      { "value": "Mastered", "label": "Mastered", "color_token": "chart-3", "sort_order": 5 }
     ],
     "mood": [
-      { "value": "Inspired", "label": "Inspired", "color_token": "success", "sort_order": 1 },
-      { "value": "Focused", "label": "Focused", "color_token": "accent", "sort_order": 2 },
-      { "value": "Balanced", "label": "Balanced", "color_token": "chart-2", "sort_order": 3 },
-      { "value": "Stretched", "label": "Cramming", "color_token": "warning", "sort_order": 4 },
-      { "value": "Exhausted", "label": "Exhausted", "color_token": "danger", "sort_order": 5 }
+      { "value": "Inspired", "label": "Inspired", "color_token": "chart-3", "sort_order": 1 },
+      { "value": "Energized", "label": "Energized", "color_token": "success", "sort_order": 2 },
+      { "value": "Focused", "label": "Focused", "color_token": "accent", "sort_order": 3 },
+      { "value": "Calm", "label": "Calm", "color_token": "chart-2", "sort_order": 4 },
+      { "value": "Balanced", "label": "Balanced", "color_token": "chart-1", "sort_order": 5 },
+      { "value": "Stretched", "label": "Stretched", "color_token": "warning", "sort_order": 6 },
+      { "value": "Tired", "label": "Tired", "color_token": "muted", "sort_order": 7 },
+      { "value": "Drained", "label": "Drained", "color_token": "danger", "sort_order": 8 }
     ],
     "learning_activity_type": [
       { "value": "Lecture", "label": "Lecture / Seminar", "color_token": "chart-1", "sort_order": 1 },
       { "value": "Paper", "label": "Research Paper", "color_token": "chart-2", "sort_order": 2 },
       { "value": "Hands-On", "label": "Lab / Build", "color_token": "chart-3", "sort_order": 3 },
-      { "value": "Mock Interview", "label": "Practice / Drill", "color_token": "chart-4", "sort_order": 4 }
+      { "value": "Debugging", "label": "Debugging & Profiling", "color_token": "warning", "sort_order": 4 },
+      { "value": "Mock Interview", "label": "Practice / Drill", "color_token": "chart-4", "sort_order": 5 },
+      { "value": "Code Review", "label": "Code Review / Study", "color_token": "accent", "sort_order": 6 },
+      { "value": "Documentation", "label": "Write-up / Docs", "color_token": "success", "sort_order": 7 }
     ],
     "resource_type": [
       { "value": "Paper", "label": "Journal Paper", "color_token": "chart-1", "sort_order": 1 },
       { "value": "Book", "label": "Textbook", "color_token": "chart-2", "sort_order": 2 },
       { "value": "Docs", "label": "Docs / Repo", "color_token": "chart-3", "sort_order": 3 },
-      { "value": "Video", "label": "Recorded Lecture", "color_token": "chart-4", "sort_order": 4 }
+      { "value": "Video", "label": "Recorded Lecture", "color_token": "chart-4", "sort_order": 4 },
+      { "value": "Project", "label": "Capstone / Build", "color_token": "accent", "sort_order": 5 },
+      { "value": "Lab Sheet", "label": "Lab Specification", "color_token": "warning", "sort_order": 6 },
+      { "value": "Notes", "label": "Lecture Notes", "color_token": "muted", "sort_order": 7 }
     ],
     "learning_mode": [
       { "value": "Solo", "label": "Solo Deep Work", "color_token": "chart-1", "sort_order": 1 },
       { "value": "Team", "label": "Lab / Team", "color_token": "chart-2", "sort_order": 2 },
-      { "value": "Seminar", "label": "Seminar / Office Hours", "color_token": "chart-3", "sort_order": 3 }
+      { "value": "Seminar", "label": "Seminar / Office Hours", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Pair", "label": "Pair Programming", "color_token": "accent", "sort_order": 4 },
+      { "value": "Cohort", "label": "Study Group", "color_token": "success", "sort_order": 5 }
+    ],
+    "event_category": [
+      { "value": "Milestone", "label": "Milestone", "color_token": "success", "sort_order": 1 },
+      { "value": "Deadline", "label": "Deadline", "color_token": "danger", "sort_order": 2 },
+      { "value": "Deep Work", "label": "Study / Build Sprint", "color_token": "accent", "sort_order": 3 },
+      { "value": "Meeting / Class", "label": "Lecture / Meeting", "color_token": "chart-2", "sort_order": 4 },
+      { "value": "Exam / Review", "label": "Exam / Review", "color_token": "warning", "sort_order": 5 },
+      { "value": "Personal", "label": "Personal", "color_token": "chart-5", "sort_order": 6 },
+      { "value": "General", "label": "General", "color_token": "muted", "sort_order": 7 }
     ]
   }
 }

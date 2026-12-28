@@ -4,6 +4,29 @@ import { randomUUID } from 'node:crypto';
 export const MAX_IPC_FRAME_BYTES = 2 * 1024 * 1024; // 2 MiB
 export const TRUSTED_APP_ORIGIN = 'app://hub';
 
+/**
+ * Extracts a canonical `scheme://host` origin from a frame URL.
+ * Node's WHATWG URL parser returns `'null'` for custom non-special schemes
+ * like `app://hub/index.html`, even though Chromium registers `app:` as standard.
+ */
+export function extractOrigin(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) {
+      return '';
+    }
+    if (parsed.origin && parsed.origin !== 'null') {
+      return parsed.origin;
+    }
+    if (parsed.protocol && parsed.host) {
+      return `${parsed.protocol}//${parsed.host}`;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 export const ALLOWED_IPC_OPS = new Set<string>([
   'vault.status',
   'vault.create',
@@ -31,7 +54,9 @@ export const ALLOWED_IPC_OPS = new Set<string>([
   'skills.update',
   'skills.archive',
   'skills.restore',
+  'skills.delete',
   'rubric.get',
+  'rubric.update_progress',
   'learning.list',
   'learning.create',
   'learning.update',
@@ -40,15 +65,20 @@ export const ALLOWED_IPC_OPS = new Set<string>([
   'diary.list',
   'diary.upsert',
   'diary.archive',
+  'diary.delete',
   'events.create',
   'events.update',
   'events.delete',
   'planners.weekly.get',
   'planners.weekly.upsert',
+  'planners.weekly.delete',
   'planners.monthly.get',
   'planners.monthly.upsert',
+  'planners.monthly.delete',
   'roadmaps.list',
   'roadmaps.create',
+  'roadmaps.update',
+  'roadmaps.export',
   'roadmaps.activate',
   'roadmaps.import',
   'roadmaps.fork',
@@ -56,15 +86,27 @@ export const ALLOWED_IPC_OPS = new Set<string>([
   'roadmaps.add_side_quest',
   'roadmaps.toggle_side_quest',
   'roadmaps.archive',
+  'roadmaps.delete',
   'analytics.dashboard',
   'analytics.reviews.list',
   'analytics.reviews.freeze',
+  'analytics.reviews.delete',
   'dropdowns.list',
   'dropdowns.add',
   'dropdowns.rename',
   'dropdowns.reorder',
   'dropdowns.toggle_active',
   'dropdowns.merge',
+  'dropdowns.delete',
+  'storage.status',
+  'storage.list',
+  'storage.get_meta',
+  'storage.attach_file',
+  'storage.preview',
+  'storage.resolve_open_path',
+  'storage.delete_file',
+  'storage.export_zip',
+  'storage.import_zip',
   'settings.get',
   'settings.update',
   'guide.status',
@@ -88,6 +130,7 @@ export const ALLOWED_IPC_OPS = new Set<string>([
   'plugins.install',
   'plugins.set_grants',
   'plugins.revoke',
+  'plugins.delete',
   'plugins.run',
 ]);
 
@@ -131,6 +174,7 @@ export class FramedIpcBridge {
     private readonly backendBinPath: string,
     private readonly workspaceDir: string,
     private readonly pluginWorkerBin?: string,
+    private readonly workingDir?: string,
   ) {}
 
   start(): void {
@@ -142,6 +186,7 @@ export class FramedIpcBridge {
     this.child = spawn(this.backendBinPath, ['--workspace-dir', this.workspaceDir], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env,
+      cwd: this.workingDir,
       windowsHide: true,
     });
 
@@ -232,7 +277,7 @@ export class FramedIpcBridge {
       };
     }
 
-    if (meta.origin && meta.origin !== TRUSTED_APP_ORIGIN) {
+    if (meta.origin !== undefined && meta.origin !== TRUSTED_APP_ORIGIN) {
       return {
         id: 'blocked',
         ok: false,

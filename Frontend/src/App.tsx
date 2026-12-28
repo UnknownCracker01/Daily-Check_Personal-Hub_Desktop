@@ -10,7 +10,9 @@ import {
   CheckSquare,
   ChevronRight,
   Compass,
+  Download,
   GitBranch,
+  HardDrive,
   Home,
   Lock,
   PanelLeftClose,
@@ -19,10 +21,11 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react';
-import { ipcInvoke } from './ipc/client';
+import { getBridge, ipcInvoke } from './ipc/client';
 import type {
   DropdownOption,
   LearningRecord,
@@ -31,6 +34,7 @@ import type {
   RouteId,
   SearchHit,
   SkillRecord,
+  StorageLinkStatus,
   TaskRecord,
   ThemeId,
   VaultStatus,
@@ -38,6 +42,7 @@ import type {
 } from './types';
 import { ROUTE_LABELS, THEMES } from './types';
 import { VaultGate } from '../CoreFeatures/SharedUI/VaultGate';
+import { ModalDialog, PairedBackupNotice } from '../CoreFeatures/SharedUI/Primitives';
 import { OverviewScreen } from '../CoreFeatures/Overview/OverviewScreen';
 import { TaskManagerScreen } from '../CoreFeatures/TaskManager/TaskManagerScreen';
 import { SkillsScreen } from '../CoreFeatures/Skills/SkillsScreen';
@@ -50,7 +55,7 @@ import { AnalyticsScreen } from '../CoreFeatures/Analytics/AnalyticsScreen';
 import { AIAgentScreen } from '../CoreFeatures/AIAgent/AIAgentScreen';
 import { SettingsScreen } from '../CoreFeatures/Settings/SettingsScreen';
 import { PluginsScreen } from '../CoreFeatures/Plugins/PluginsScreen';
-import { DropdownEditorDrawer } from '../CoreFeatures/Dropdowns/DropdownEditorDrawer';
+import { DropdownEditorDrawer, DropdownsScreen } from '../CoreFeatures/Dropdowns/DropdownEditorDrawer';
 import { DynamicTourOverlay, GuideView, TOUR_STEPS } from '../CoreFeatures/Guide/GuideView';
 
 interface NavGroup {
@@ -87,6 +92,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     group: 'System',
     items: [
+      { id: 'dropdowns', label: 'Dropdowns', icon: <SlidersHorizontal size={18} /> },
       { id: 'plugins', label: 'Plugins', icon: <Puzzle size={18} /> },
       { id: 'settings', label: 'Settings', icon: <Settings size={18} /> },
       { id: 'guide', label: 'Guide', icon: <Compass size={18} /> },
@@ -100,6 +106,7 @@ export const App: React.FC = () => {
   const [filterHint, setFilterHint] = useState<string | undefined>(undefined);
   const [rubricSkillId, setRubricSkillId] = useState<string | undefined>(undefined);
   const [collapsed, setCollapsed] = useState(false);
+  const [railTooltip, setRailTooltip] = useState<{ label: string; top: number } | null>(null);
 
   const [theme, setTheme] = useState<ThemeId>('fluent-warm-light');
   const [density, setDensity] = useState<'normal' | 'compact'>('normal');
@@ -112,6 +119,7 @@ export const App: React.FC = () => {
   const [learning, setLearning] = useState<LearningRecord[]>([]);
   const [roadmaps, setRoadmaps] = useState<RoadmapView[]>([]);
   const [options, setOptions] = useState<DropdownOption[]>([]);
+  const [storageStatus, setStorageStatus] = useState<StorageLinkStatus | null>(null);
 
   const [manageDropdownCat, setManageDropdownCat] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -125,7 +133,8 @@ export const App: React.FC = () => {
   const [backupReason, setBackupReason] = useState('Manual encrypted backup');
   const [backupPass, setBackupPass] = useState('');
   const [allowPlaintext, setAllowPlaintext] = useState(false);
-  const [exportedJson, setExportedJson] = useState<string | null>(null);
+  const [exportedDbFile, setExportedDbFile] = useState<string | null>(null);
+  const [exportedZipFile, setExportedZipFile] = useState<string | null>(null);
 
   const [toast, setToast] = useState<{ kind: 'error' | 'success'; msg: string } | null>(null);
 
@@ -140,6 +149,10 @@ export const App: React.FC = () => {
     document.documentElement.dataset.density = density;
   }, [density]);
 
+  useEffect(() => {
+    if (!collapsed) setRailTooltip(null);
+  }, [collapsed]);
+
   const refreshVaultStatus = useCallback(async () => {
     try {
       const st = await ipcInvoke<VaultStatus>('vault.status');
@@ -152,14 +165,15 @@ export const App: React.FC = () => {
 
   const refreshWorkspace = useCallback(async () => {
     try {
-      const [ov, tk, sk, ln, rm, opts, st] = await Promise.all([
+      const [ov, tk, sk, ln, rm, opts, st, storage] = await Promise.all([
         ipcInvoke<OverviewView>('overview.get'),
-        ipcInvoke<TaskRecord[]>('tasks.list', { include_archived: false }),
+        ipcInvoke<TaskRecord[]>('tasks.list', { include_archived: true }),
         ipcInvoke<SkillRecord[]>('skills.list', { include_archived: true }),
         ipcInvoke<LearningRecord[]>('learning.list'),
         ipcInvoke<RoadmapView[]>('roadmaps.list', { include_archived: false }),
         ipcInvoke<DropdownOption[]>('dropdowns.list'),
         ipcInvoke<{ preferences: Record<string, unknown> }>('settings.get'),
+        ipcInvoke<StorageLinkStatus>('storage.status').catch(() => null),
       ]);
       setOverview(ov);
       setTasks(tk);
@@ -167,6 +181,7 @@ export const App: React.FC = () => {
       setLearning(ln);
       setRoadmaps(rm);
       setOptions(opts);
+      setStorageStatus(storage);
       const t = st.preferences?.theme as ThemeId | undefined;
       if (t && THEMES.some((x) => x.id === t)) setTheme(t);
       const d = st.preferences?.density;
@@ -187,7 +202,6 @@ export const App: React.FC = () => {
     }
   }, [vaultStatus?.unlocked, refreshWorkspace]);
 
-  // Electron event hooks (lock, write-freeze, ask-first auto-backup)
   useEffect(() => {
     const offLock = window.dailyCheckHub?.onVaultLocked?.(() => {
       refreshVaultStatus();
@@ -197,6 +211,8 @@ export const App: React.FC = () => {
     });
     const offBackup = window.dailyCheckHub?.onBackupAskFirst?.((info) => {
       setBackupReason(info.reason);
+      setExportedDbFile(null);
+      setExportedZipFile(null);
       setBackupModalOpen(true);
     });
     return () => {
@@ -206,7 +222,6 @@ export const App: React.FC = () => {
     };
   }, [refreshVaultStatus]);
 
-  // Keyboard shortcuts: Ctrl/Cmd+K Search, Ctrl/Cmd+Shift+L Lock
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -253,23 +268,60 @@ export const App: React.FC = () => {
     } catch { /* non-fatal */ }
   };
 
-  const runBackupExport = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setWriteFreeze({ active: true, reason: 'Exporting encrypted backup' });
+  const exportDatabaseFile = async () => {
+    const bridge = getBridge();
+    if (!bridge?.saveBackupJson) {
+      showError('File export dialog requires the Electron desktop app.');
+      return;
+    }
+    if (!allowPlaintext && !backupPass.trim()) {
+      showError('Enter a backup passphrase or opt in to plaintext JSON export.');
+      return;
+    }
     try {
-      const res = await ipcInvoke<{ payload_json: string; encrypted: boolean }>('backup.export', {
-        ask_first_confirmed: true,
+      const res = await bridge.saveBackupJson({
         backup_passphrase: backupPass || undefined,
         allow_plaintext: allowPlaintext,
       });
+      if (res.canceled) return;
+      if (!res.ok) {
+        showError(res.error?.message ?? 'Database export failed.');
+        return;
+      }
       setBackupPass('');
-      setExportedJson(res.payload_json);
-      showNotify(res.encrypted ? 'Encrypted backup completed.' : 'Plaintext backup exported (keep offline).');
+      setExportedDbFile(res.data?.saved_filename ?? 'daily-check-backup.json');
+      if (res.data?.storage_status) setStorageStatus(res.data.storage_status);
+      showNotify('Database JSON exported! Now export the paired Storage .zip file as well.');
     } catch (err: unknown) {
-      showError((err as { message?: string })?.message ?? 'Backup failed.');
-    } finally {
-      setWriteFreeze({ active: false });
+      showError((err as { message?: string })?.message ?? 'Database export failed.');
     }
+  };
+
+  const exportStorageZipFile = async () => {
+    const bridge = getBridge();
+    if (!bridge?.saveStorageZip) {
+      showError('File export dialog requires the Electron desktop app.');
+      return;
+    }
+    try {
+      const res = await bridge.saveStorageZip();
+      if (res.canceled) return;
+      if (!res.ok) {
+        showError(res.error?.message ?? 'Storage ZIP export failed.');
+        return;
+      }
+      setExportedZipFile(res.data?.saved_filename ?? 'daily-check-storage.zip');
+      if (res.data?.link_status) setStorageStatus(res.data.link_status);
+      showNotify('Evidence Storage .zip exported safely.');
+    } catch (err: unknown) {
+      showError((err as { message?: string })?.message ?? 'Storage ZIP export failed.');
+    }
+  };
+
+  const showRailTip = (label: string, el: HTMLElement) => {
+    if (!collapsed && window.innerWidth > 900) return;
+    const rect = el.getBoundingClientRect();
+    setRailTooltip({ label, top: rect.top + rect.height / 2 });
   };
 
   if (!vaultStatus) {
@@ -300,7 +352,7 @@ export const App: React.FC = () => {
 
   return (
     <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
-      {/* Collapsible Grouped Sidebar */}
+      {/* Collapsible Grouped Sidebar -> clean ~68px icon-only rail */}
       <nav className="sidebar" aria-label="Workspace navigation">
         <div className="sidebar-brand">
           <img src="./assets/svg/hub-logo.svg" alt="Daily Check" style={{ width: 32, height: 32, flexShrink: 0 }} />
@@ -312,9 +364,10 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ flex: 1 }}>
-          {NAV_GROUPS.map((g) => (
-            <div key={g.group}>
+        <div className="sidebar-nav-list" style={{ flex: 1 }}>
+          {NAV_GROUPS.map((g, gi) => (
+            <div key={g.group} style={{ width: '100%' }}>
+              {gi > 0 && <div className="sidebar-group-divider" />}
               <div className="sidebar-group-title">{g.group}</div>
               {g.items.map((item) => (
                 <button
@@ -322,6 +375,11 @@ export const App: React.FC = () => {
                   type="button"
                   className={`nav-item ${route === item.id ? 'active' : ''}`}
                   onClick={() => navigate(item.id)}
+                  onMouseEnter={(e) => showRailTip(item.label, e.currentTarget)}
+                  onMouseLeave={() => setRailTooltip(null)}
+                  onFocus={(e) => showRailTip(item.label, e.currentTarget)}
+                  onBlur={() => setRailTooltip(null)}
+                  aria-label={item.label}
                   title={item.label}
                 >
                   {item.icon}
@@ -332,11 +390,14 @@ export const App: React.FC = () => {
           ))}
         </div>
 
-        <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
+        <div className="sidebar-footer" style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
           <button
             type="button"
             className="nav-item"
             onClick={() => ipcInvoke('vault.lock').finally(refreshVaultStatus)}
+            onMouseEnter={(e) => showRailTip('Lock Vault (Ctrl+Shift+L)', e.currentTarget)}
+            onMouseLeave={() => setRailTooltip(null)}
+            aria-label="Lock Vault"
             title="Lock Workspace (Ctrl+Shift+L)"
           >
             <Lock size={17} />
@@ -344,6 +405,16 @@ export const App: React.FC = () => {
           </button>
         </div>
       </nav>
+
+      {railTooltip && (
+        <div
+          className="rail-tooltip"
+          role="tooltip"
+          style={{ left: 76, top: railTooltip.top }}
+        >
+          {railTooltip.label}
+        </div>
+      )}
 
       {/* Main Column */}
       <div className="main-column">
@@ -354,6 +425,7 @@ export const App: React.FC = () => {
               className="btn btn-ghost btn-sm"
               onClick={() => setCollapsed((c) => !c)}
               aria-label="Toggle sidebar"
+              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar to icon rail'}
             >
               {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
             </button>
@@ -427,7 +499,14 @@ export const App: React.FC = () => {
             />
           )}
           {route === 'rubric' && (
-            <RubricScreen skills={skills} initialSkillId={rubricSkillId} onError={showError} />
+            <RubricScreen
+              skills={skills}
+              initialSkillId={rubricSkillId}
+              writeFrozen={writeFreeze.active}
+              onRefresh={refreshWorkspace}
+              onError={showError}
+              onNotify={showNotify}
+            />
           )}
           {route === 'learning' && (
             <LearningHistoryScreen
@@ -452,8 +531,10 @@ export const App: React.FC = () => {
           )}
           {route === 'planners' && (
             <PlannersScreen
+              options={options}
               weekStartPref={weekStartPref}
               writeFrozen={writeFreeze.active}
+              onManageDropdown={setManageDropdownCat}
               onError={showError}
               onNotify={showNotify}
             />
@@ -462,6 +543,7 @@ export const App: React.FC = () => {
             <RoadmapScreen
               roadmaps={roadmaps}
               skills={skills}
+              tasks={tasks}
               writeFrozen={writeFreeze.active}
               onRefresh={refreshWorkspace}
               onError={showError}
@@ -484,6 +566,14 @@ export const App: React.FC = () => {
               onNotify={showNotify}
             />
           )}
+          {route === 'dropdowns' && (
+            <DropdownsScreen
+              options={options}
+              writeFrozen={writeFreeze.active}
+              onChanged={refreshWorkspace}
+              onError={showError}
+            />
+          )}
           {route === 'plugins' && (
             <PluginsScreen writeFrozen={writeFreeze.active} onError={showError} onNotify={showNotify} />
           )}
@@ -492,10 +582,12 @@ export const App: React.FC = () => {
               theme={theme}
               density={density}
               writeFrozen={writeFreeze.active}
+              storageStatus={storageStatus}
               onThemeChange={handleThemeChange}
               onDensityChange={handleDensityChange}
               onRequestBackupExport={() => {
-                setExportedJson(null);
+                setExportedDbFile(null);
+                setExportedZipFile(null);
                 setBackupReason('Manual encrypted backup');
                 setBackupModalOpen(true);
               }}
@@ -516,11 +608,12 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* Contextual Inline Dropdown Editor (preserves underlying page/drawer form state!) */}
+      {/* Centered Inline Dropdown Editor Modal (preserves underlying form state!) */}
       {manageDropdownCat && (
         <DropdownEditorDrawer
           category={manageDropdownCat}
           options={options}
+          writeFrozen={writeFreeze.active}
           onClose={() => setManageDropdownCat(null)}
           onChanged={refreshWorkspace}
           onError={showError}
@@ -529,87 +622,94 @@ export const App: React.FC = () => {
 
       {/* Global Search Modal (Ctrl/Cmd+K) */}
       {searchOpen && (
-        <div className="overlay" role="dialog" aria-label="Global Search" onClick={() => setSearchOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="flex-between mb-3">
-              <strong className="flex-row"><Search size={16} /> Global Instant Search</strong>
-              <button className="btn btn-ghost btn-sm" onClick={() => setSearchOpen(false)}><X size={16} /></button>
-            </div>
-            <input
-              autoFocus
-              className="input mb-3"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search tasks, skills, diary entries, learning logs, roadmaps…"
-            />
-            <div style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {searchHits.map((hit) => (
-                <button
-                  key={`${hit.entity}-${hit.id}`}
-                  type="button"
-                  className="card"
-                  style={{ padding: '9px 12px', textAlign: 'left', border: '1px solid var(--border-subtle)', cursor: 'pointer', boxShadow: 'none' }}
-                  onClick={() => {
-                    navigate(hit.route);
-                    setSearchOpen(false);
-                  }}
-                >
-                  <div className="flex-between">
-                    <strong>{hit.title}</strong>
-                    <span className="badge badge-accent">{hit.entity}</span>
-                  </div>
-                  <div className="small muted">{hit.snippet}</div>
-                </button>
-              ))}
-              {searchQuery && searchHits.length === 0 && (
-                <p className="muted small">No matches found for “{searchQuery}”.</p>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Ask-First Auto-Backup / Manual Backup Modal */}
-      {backupModalOpen && (
-        <div className="overlay" role="dialog" aria-label="Backup Confirmation">
-          <div className="modal">
-            <h2 style={{ marginTop: 0 }} className="flex-row">
-              <AlertTriangle size={20} color="var(--warning)" /> Confirm Backup ({backupReason})
-            </h2>
-            <p className="small muted">
-              While the backup runs, <strong>Write-Freeze</strong> will temporarily pause all editing so your encrypted snapshot is consistent.
-            </p>
-            {exportedJson ? (
-              <div>
-                <div className="banner banner-success">Backup generated cleanly! Copy or save it to offline storage.</div>
-                <textarea readOnly className="textarea mono small" style={{ minHeight: 160 }} value={exportedJson} />
-                <button className="btn btn-primary mt-3" onClick={() => { setBackupModalOpen(false); setExportedJson(null); }}>Done</button>
-              </div>
-            ) : (
-              <form onSubmit={runBackupExport}>
-                <div className="field">
-                  <label className="field-label">Backup Encryption Passphrase (Argon2id + XChaCha20-Poly1305)</label>
-                  <input
-                    type="password"
-                    className="input"
-                    value={backupPass}
-                    onChange={(e) => setBackupPass(e.target.value)}
-                    placeholder="Enter a strong backup passphrase…"
-                    required={!allowPlaintext}
-                  />
-                </div>
-                <label className="flex-row small mb-3" style={{ cursor: 'pointer' }}>
-                  <input type="checkbox" checked={allowPlaintext} onChange={(e) => setAllowPlaintext(e.target.checked)} />
-                  <span>Export unencrypted plaintext JSON instead (not recommended)</span>
-                </label>
+        <ModalDialog
+          title="Global Instant Search"
+          size="md"
+          onClose={() => setSearchOpen(false)}
+        >
+          <input
+            autoFocus
+            className="input mb-3"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search tasks, skills, diary entries, learning logs, roadmaps…"
+          />
+          <div style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {searchHits.map((hit) => (
+              <button
+                key={`${hit.entity}-${hit.id}`}
+                type="button"
+                className="card"
+                style={{ padding: '9px 12px', textAlign: 'left', border: '1px solid var(--border-subtle)', cursor: 'pointer', boxShadow: 'none' }}
+                onClick={() => {
+                  navigate(hit.route);
+                  setSearchOpen(false);
+                }}
+              >
                 <div className="flex-between">
-                  <button type="button" className="btn" onClick={() => setBackupModalOpen(false)}>Skip for Now</button>
-                  <button type="submit" className="btn btn-primary">Confirm & Start Backup</button>
+                  <strong>{hit.title}</strong>
+                  <span className="badge badge-accent">{hit.entity}</span>
                 </div>
-              </form>
+                <div className="small muted">{hit.snippet}</div>
+              </button>
+            ))}
+            {searchQuery && searchHits.length === 0 && (
+              <p className="muted small">No matches found for “{searchQuery}”.</p>
             )}
           </div>
-        </div>
+        </ModalDialog>
+      )}
+
+      {/* Ask-First Paired JSON + Storage ZIP Export Modal (ZERO raw JSON textarea) */}
+      {backupModalOpen && (
+        <ModalDialog
+          title={`Confirm Paired Backup (${backupReason})`}
+          subtitle="Write-Freeze pauses edits during export so both backup files stay consistent."
+          size="md"
+          ariaLabel="Backup Confirmation"
+          onClose={() => setBackupModalOpen(false)}
+          footer={
+            <button type="button" className="btn" onClick={() => setBackupModalOpen(false)}>
+              {exportedDbFile && exportedZipFile ? 'Done' : 'Close'}
+            </button>
+          }
+        >
+          <PairedBackupNotice status={storageStatus} mode="export" />
+
+          <div className="field">
+            <label className="field-label">Database Encryption Passphrase (Argon2id + XChaCha20-Poly1305)</label>
+            <input
+              type="password"
+              className="input"
+              value={backupPass}
+              onChange={(e) => setBackupPass(e.target.value)}
+              placeholder="Enter a strong backup passphrase…"
+            />
+          </div>
+          <label className="flex-row small mb-4" style={{ cursor: 'pointer' }}>
+            <input type="checkbox" checked={allowPlaintext} onChange={(e) => setAllowPlaintext(e.target.checked)} />
+            <span>Export unencrypted plaintext JSON instead (store only on encrypted offline media)</span>
+          </label>
+
+          <div className="grid-2">
+            <button type="button" className="btn btn-primary" onClick={exportDatabaseFile}>
+              <Download size={15} /> 1. Export Database (.json)
+            </button>
+            <button type="button" className="btn" onClick={exportStorageZipFile}>
+              <HardDrive size={15} /> 2. Export Storage (.zip)
+            </button>
+          </div>
+
+          {(exportedDbFile || exportedZipFile) && (
+            <div className="banner banner-success mt-3" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+              <span className="flex-row small">
+                <AlertTriangle size={14} /> <strong>Paired export status:</strong>
+              </span>
+              <span className="small">Database JSON: {exportedDbFile ? `Saved (${exportedDbFile})` : 'Pending — export this file too!'}</span>
+              <span className="small">Evidence Storage ZIP: {exportedZipFile ? `Saved (${exportedZipFile})` : 'Pending — export this file too so links never break!'}</span>
+            </div>
+          )}
+        </ModalDialog>
       )}
 
       {/* Dynamic Interactive Guide Tour */}

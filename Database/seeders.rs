@@ -118,3 +118,45 @@ pub fn seed_workspace_defaults(
     )?;
     Ok(())
 }
+
+/// Inserts default preset options ONLY for categories that currently have 0 preset rows,
+/// preserving all user renames, reorders, and active/disabled toggles on existing categories.
+pub fn ensure_missing_preset_options(
+    db: &WorkspaceDb,
+    data_root: Option<&Path>,
+) -> AppResult<()> {
+    let preset_id = db
+        .get_meta("starter_preset")?
+        .unwrap_or_else(|| "OfficeWorker".to_string());
+    let Ok(preset_raw) = load_preset_json(&preset_id, data_root) else {
+        return Ok(());
+    };
+    let Ok(preset) = serde_json::from_str::<PresetFile>(&preset_raw) else {
+        return Ok(());
+    };
+    for (category, options) in preset.categories {
+        let existing: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM dropdown_options WHERE category = ?1 AND is_preset = 1",
+                params![category],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if existing > 0 {
+            continue;
+        }
+        for opt in options {
+            let id = Uuid::now_v7().to_string();
+            db.conn()
+                .execute(
+                    "INSERT OR IGNORE INTO dropdown_options
+                     (id, category, value, label, color_token, sort_order, is_active, is_preset)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 1)",
+                    params![id, category, opt.value, opt.label, opt.color_token, opt.sort_order],
+                )
+                .map_err(db_err)?;
+        }
+    }
+    Ok(())
+}

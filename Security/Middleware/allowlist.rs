@@ -46,10 +46,18 @@ pub fn classify_op(op: &str) -> AppResult<OpClass> {
         | "ai.proposals.list"
         | "backup.inspect"
         | "write_freeze.status"
-        | "guide.status" => OpClass::AuthenticatedReadOp,
+        | "guide.status"
+        | "storage.status"
+        | "storage.list"
+        | "storage.get_meta"
+        | "storage.preview"
+        | "storage.resolve_open_path"
+        | "roadmaps.export" => OpClass::AuthenticatedReadOp,
 
-        // Backup ops (acquire write-freeze lock internally)
-        "backup.export" | "backup.restore" => OpClass::BackupLockOp,
+        // Backup & Storage archive ops (acquire write-freeze lock internally)
+        "backup.export" | "backup.restore" | "storage.export_zip" | "storage.import_zip" => {
+            OpClass::BackupLockOp
+        }
 
         // Authenticated mutating ops (blocked while write-freeze active)
         "vault.change_passphrase"
@@ -64,17 +72,23 @@ pub fn classify_op(op: &str) -> AppResult<OpClass> {
         | "skills.update"
         | "skills.archive"
         | "skills.restore"
+        | "skills.delete"
+        | "rubric.update_progress"
         | "learning.create"
         | "learning.update"
         | "learning.delete"
         | "diary.upsert"
         | "diary.archive"
+        | "diary.delete"
         | "events.create"
         | "events.update"
         | "events.delete"
         | "planners.weekly.upsert"
+        | "planners.weekly.delete"
         | "planners.monthly.upsert"
+        | "planners.monthly.delete"
         | "roadmaps.create"
+        | "roadmaps.update"
         | "roadmaps.activate"
         | "roadmaps.import"
         | "roadmaps.fork"
@@ -82,12 +96,17 @@ pub fn classify_op(op: &str) -> AppResult<OpClass> {
         | "roadmaps.add_side_quest"
         | "roadmaps.toggle_side_quest"
         | "roadmaps.archive"
+        | "roadmaps.delete"
         | "analytics.reviews.freeze"
+        | "analytics.reviews.delete"
         | "dropdowns.add"
         | "dropdowns.rename"
         | "dropdowns.reorder"
         | "dropdowns.toggle_active"
         | "dropdowns.merge"
+        | "dropdowns.delete"
+        | "storage.attach_file"
+        | "storage.delete_file"
         | "settings.update"
         | "guide.update"
         | "ai.key.save"
@@ -101,6 +120,7 @@ pub fn classify_op(op: &str) -> AppResult<OpClass> {
         | "plugins.install"
         | "plugins.set_grants"
         | "plugins.revoke"
+        | "plugins.delete"
         | "plugins.run" => OpClass::AuthenticatedMutatingOp,
 
         _ => {

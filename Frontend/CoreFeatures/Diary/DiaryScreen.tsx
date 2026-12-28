@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { BookHeart, ChevronLeft, ChevronRight, Save, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BookHeart, ChevronLeft, ChevronRight, Plus, Save, Search, Trash2 } from 'lucide-react';
 import { ipcInvoke } from '../../src/ipc/client';
 import type { CalendarEvent, DiaryEntry, DropdownOption, LearningRecord, TaskRecord } from '../../src/types';
 import { todayIso } from '../../src/types';
-import { OfflineImageSlot, SelectWithManage } from '../SharedUI/Primitives';
+import { HeaderFilterBar, OfflineImageSlot, SelectWithManage } from '../SharedUI/Primitives';
 
 interface DiaryBundle {
   entry: DiaryEntry | null;
@@ -23,6 +23,7 @@ export const DiaryScreen: React.FC<{
   const [bundle, setBundle] = useState<DiaryBundle | null>(null);
   const [pastEntries, setPastEntries] = useState<DiaryEntry[]>([]);
   const [search, setSearch] = useState('');
+  const [moodFilter, setMoodFilter] = useState('ALL');
 
   const [headline, setHeadline] = useState('');
   const [mood, setMood] = useState('Calm');
@@ -65,6 +66,12 @@ export const DiaryScreen: React.FC<{
     loadHistory(search);
   }, [search]);
 
+  const moods = useMemo(() => Array.from(new Set(pastEntries.map((p) => p.mood))).sort(), [pastEntries]);
+  const visibleEntries = useMemo(
+    () => (moodFilter === 'ALL' ? pastEntries : pastEntries.filter((p) => p.mood === moodFilter)),
+    [pastEntries, moodFilter],
+  );
+
   const shiftDay = (delta: number) => {
     const dt = new Date(`${date}T00:00:00Z`);
     dt.setUTCDate(dt.getUTCDate() + delta);
@@ -93,6 +100,17 @@ export const DiaryScreen: React.FC<{
     }
   };
 
+  const handleDeleteEntry = async (id: string) => {
+    try {
+      await ipcInvoke('diary.delete', { id });
+      onNotify('Diary entry deleted.');
+      loadDay(date);
+      loadHistory(search);
+    } catch (err: unknown) {
+      onError((err as { message?: string })?.message ?? 'Could not delete diary entry.');
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
@@ -108,13 +126,46 @@ export const DiaryScreen: React.FC<{
         </div>
       </div>
 
+      {moods.length > 0 && (
+        <HeaderFilterBar
+          ariaLabel="Diary mood filter"
+          activeId={moodFilter}
+          onSelect={setMoodFilter}
+          items={[
+            { id: 'ALL', label: 'All Moods', count: pastEntries.length },
+            ...moods.map((m) => ({
+              id: m,
+              label: m,
+              count: pastEntries.filter((p) => p.mood === m).length,
+            })),
+          ]}
+          rightSlot={
+            <button type="button" className="btn btn-sm" onClick={() => setDate(todayIso())}>
+              <Plus size={13} /> Today’s Entry
+            </button>
+          }
+        />
+      )}
+
       <div className="grid-main-aside">
         <form className="card" onSubmit={handleSave}>
           <div className="flex-between mb-3">
             <h2 className="card-title"><BookHeart size={18} color="var(--accent)" /> Entry for {date}</h2>
-            <button type="submit" className="btn btn-primary" disabled={writeFrozen}>
-              <Save size={15} /> Save Reflection
-            </button>
+            <div className="row-actions">
+              {bundle?.entry && (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={writeFrozen}
+                  onClick={() => handleDeleteEntry(bundle.entry!.id)}
+                >
+                  <Trash2 size={14} /> Delete
+                </button>
+              )}
+              <button type="submit" className="btn btn-primary" disabled={writeFrozen}>
+                <Save size={15} /> Save Reflection
+              </button>
+            </div>
           </div>
 
           <div className="grid-2">
@@ -184,24 +235,38 @@ export const DiaryScreen: React.FC<{
               <Search size={14} style={{ position: 'absolute', left: 9, top: 10, color: 'var(--text-muted)' }} />
               <input className="input" style={{ paddingLeft: 28 }} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search past reflections…" />
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 280, overflowY: 'auto' }}>
-              {pastEntries.map((p) => (
-                <button
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 320, overflowY: 'auto' }}>
+              {visibleEntries.map((p) => (
+                <div
                   key={p.id}
-                  type="button"
-                  onClick={() => setDate(p.entry_date)}
                   className="card"
-                  style={{ padding: '9px 11px', textAlign: 'left', border: '1px solid var(--border-subtle)', cursor: 'pointer', boxShadow: 'none' }}
+                  style={{ padding: '9px 11px', border: p.entry_date === date ? '1.5px solid var(--accent)' : '1px solid var(--border-subtle)', boxShadow: 'none' }}
                 >
                   <div className="flex-between small">
-                    <strong className="tabular">{p.entry_date}</strong>
-                    <span className="badge badge-accent">{p.mood}</span>
+                    <button type="button" className="btn btn-ghost btn-sm" style={{ padding: 0, fontWeight: 700 }} onClick={() => setDate(p.entry_date)}>
+                      <span className="tabular">{p.entry_date}</span>
+                    </button>
+                    <div className="row-actions">
+                      <span className="badge badge-accent">{p.mood}</span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: 2 }}
+                        disabled={writeFrozen}
+                        title="Delete entry"
+                        onClick={() => handleDeleteEntry(p.id)}
+                      >
+                        <Trash2 size={12} color="var(--danger)" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="small" style={{ fontWeight: 600 }}>{p.headline || 'Untitled entry'}</div>
+                  <div className="small" style={{ fontWeight: 600, cursor: 'pointer' }} onClick={() => setDate(p.entry_date)}>
+                    {p.headline || 'Untitled entry'}
+                  </div>
                   <div className="small muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {p.narrative.slice(0, 90) || 'No narrative written yet.'}
                   </div>
-                </button>
+                </div>
               ))}
             </div>
           </div>

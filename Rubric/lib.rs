@@ -29,11 +29,30 @@ pub struct LearningEvidenceRecord {
     pub outcome: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ManualLevelOverride {
+    pub level: u8,
+    #[serde(default)]
+    pub manual_completed: bool,
+    #[serde(default)]
+    pub evidence_link: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LevelEvaluationStatus {
     pub level: u8,
     pub name: String,
     pub satisfied: bool,
+    #[serde(default)]
+    pub auto_satisfied: bool,
+    #[serde(default)]
+    pub manual_completed: bool,
+    #[serde(default)]
+    pub evidence_link: String,
+    #[serde(default)]
+    pub notes: String,
     pub counted_toward_contiguous: bool,
     pub checks: Vec<CriterionCheck>,
     pub offline_exercise: String,
@@ -52,6 +71,8 @@ pub struct RubricEvaluationResult {
     pub pack_id: String,
     pub achieved_level: u8,
     pub achieved_level_name: String,
+    pub progress_pct: i64,
+    pub manual_levels: Vec<u8>,
     pub total_sessions: usize,
     pub total_minutes: i64,
     pub total_projects: usize,
@@ -67,7 +88,7 @@ pub fn built_in_rubric_packs() -> Vec<RubricPack> {
         RubricPack {
             id: "general-mastery-v1".to_string(),
             title: "General 5-Level Mastery Rubric".to_string(),
-            description: "Contiguous evidence-based progression from Beginner to Expert using logged practice records.".to_string(),
+            description: "Contiguous evidence-based progression from Beginner to Expert using logged practice records, URLs, local evidence files, or prior-knowledge check-offs.".to_string(),
             levels: vec![
                 RubricLevelCriterion {
                     level: 1,
@@ -100,7 +121,7 @@ pub fn built_in_rubric_packs() -> Vec<RubricPack> {
                     min_projects: 2,
                     min_evidence_links: 1,
                     min_outcomes: 2,
-                    offline_exercise: "Ship an independent end-to-end project and attach a working https:// artifact or repository link.".to_string(),
+                    offline_exercise: "Ship an independent end-to-end project and attach an https:// link or local evidence file (PDF, doc, image, or notes).".to_string(),
                 },
                 RubricLevelCriterion {
                     level: 4,
@@ -129,11 +150,27 @@ pub fn built_in_rubric_packs() -> Vec<RubricPack> {
     ]
 }
 
-/// Evaluates the highest **contiguous** fully evidenced level starting from Level 1.
-/// Higher levels satisfied out-of-order do not skip an unfulfilled lower level.
+fn is_valid_evidence_entry(raw: &str) -> bool {
+    let s = raw.trim();
+    s.starts_with("http://") || s.starts_with("https://") || s.starts_with("storage://")
+}
+
+/// Backward-compatible wrapper evaluating strictly from logged records.
 pub fn evaluate_skill_rubric(
     pack: &RubricPack,
     records: &[LearningEvidenceRecord],
+) -> RubricEvaluationResult {
+    evaluate_skill_rubric_with_overrides(pack, records, &[])
+}
+
+/// Evaluates the highest **contiguous** level starting from Level 1 using both
+/// read-only rubric criteria over Learning History records AND optional user manual
+/// check-offs (e.g., marking Level 1 complete for prior knowledge).
+/// Never alters the underlying `RubricPack` criteria definitions.
+pub fn evaluate_skill_rubric_with_overrides(
+    pack: &RubricPack,
+    records: &[LearningEvidenceRecord],
+    overrides: &[ManualLevelOverride],
 ) -> RubricEvaluationResult {
     let total_sessions = records.len();
     let total_minutes: i64 = records.iter().map(|r| r.minutes_spent.max(0)).sum();
@@ -143,10 +180,7 @@ pub fn evaluate_skill_rubric(
         .count();
     let total_evidence_links = records
         .iter()
-        .filter(|r| {
-            let s = r.evidence_link.trim();
-            s.starts_with("http://") || s.starts_with("https://")
-        })
+        .filter(|r| is_valid_evidence_entry(&r.evidence_link))
         .count();
     let total_outcomes = records
         .iter()
@@ -158,6 +192,7 @@ pub fn evaluate_skill_rubric(
     let mut contiguous_broken = false;
     let mut next_missing_criterion = None;
     let mut recommended_offline_exercise = None;
+    let mut manual_levels = Vec::new();
     let mut level_statuses = Vec::with_capacity(pack.levels.len());
 
     let mut ordered_levels = pack.levels.clone();
@@ -184,7 +219,7 @@ pub fn evaluate_skill_rubric(
                 passed: total_projects >= lvl.min_projects,
             },
             CriterionCheck {
-                label: "Evidence links".to_string(),
+                label: "Evidence links / files".to_string(),
                 current: total_evidence_links as i64,
                 required: lvl.min_evidence_links as i64,
                 passed: total_evidence_links >= lvl.min_evidence_links,
@@ -197,7 +232,16 @@ pub fn evaluate_skill_rubric(
             },
         ];
 
-        let satisfied = checks.iter().all(|c| c.passed);
+        let ov = overrides.iter().find(|o| o.level == lvl.level);
+        let manual_completed = ov.map(|o| o.manual_completed).unwrap_or(false);
+        let evidence_link = ov.map(|o| o.evidence_link.clone()).unwrap_or_default();
+        let notes = ov.map(|o| o.notes.clone()).unwrap_or_default();
+        if manual_completed {
+            manual_levels.push(lvl.level);
+        }
+
+        let auto_satisfied = checks.iter().all(|c| c.passed);
+        let satisfied = auto_satisfied || manual_completed;
         let counted = !contiguous_broken && satisfied;
         if counted {
             achieved_level = lvl.level;
@@ -217,16 +261,29 @@ pub fn evaluate_skill_rubric(
             level: lvl.level,
             name: lvl.name,
             satisfied,
+            auto_satisfied,
+            manual_completed,
+            evidence_link,
+            notes,
             counted_toward_contiguous: counted,
             checks,
             offline_exercise: lvl.offline_exercise,
         });
     }
 
+    let total_levels = level_statuses.len() as i64;
+    let progress_pct = if total_levels == 0 {
+        0
+    } else {
+        ((achieved_level as i64) * 100) / total_levels
+    };
+
     RubricEvaluationResult {
         pack_id: pack.id.clone(),
         achieved_level,
         achieved_level_name,
+        progress_pct,
+        manual_levels,
         total_sessions,
         total_minutes,
         total_projects,

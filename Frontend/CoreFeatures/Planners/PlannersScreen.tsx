@@ -1,8 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Calendar, CalendarRange, CheckSquare, Pin, Plus, Save, Square, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Calendar,
+  CalendarRange,
+  Check,
+  CheckSquare,
+  Pencil,
+  Pin,
+  Plus,
+  Save,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { ipcInvoke } from '../../src/ipc/client';
-import type { CalendarEvent, SkillRecord, TaskRecord } from '../../src/types';
+import type { CalendarEvent, DropdownOption, SkillRecord, TaskRecord } from '../../src/types';
 import { formatMinutes, todayIso } from '../../src/types';
+import { HeaderFilterBar, ModalDialog, SelectWithManage } from '../SharedUI/Primitives';
 
 interface CheckItem {
   id: string;
@@ -10,12 +24,24 @@ interface CheckItem {
   done: boolean;
 }
 
+interface EventDraft {
+  id?: string;
+  title: string;
+  event_date: string;
+  start_time: string;
+  end_time: string;
+  category: string;
+  notes: string;
+}
+
 export const PlannersScreen: React.FC<{
+  options: DropdownOption[];
   weekStartPref: string;
   writeFrozen: boolean;
+  onManageDropdown: (cat: string) => void;
   onError: (msg: string) => void;
   onNotify: (msg: string) => void;
-}> = ({ weekStartPref, writeFrozen, onError, onNotify }) => {
+}> = ({ options, weekStartPref, writeFrozen, onManageDropdown, onError, onNotify }) => {
   const [tab, setTab] = useState<'weekly' | 'monthly'>('weekly');
   const [weekStartDate, setWeekStartDate] = useState(() => {
     const d = new Date(`${todayIso()}T00:00:00Z`);
@@ -31,6 +57,8 @@ export const PlannersScreen: React.FC<{
   const [weeklyNotes, setWeeklyNotes] = useState('');
   const [weeklyPriorities, setWeeklyPriorities] = useState<CheckItem[]>([]);
   const [newPriorityText, setNewPriorityText] = useState('');
+  const [editingPriorityId, setEditingPriorityId] = useState<string | null>(null);
+  const [editingPriorityText, setEditingPriorityText] = useState('');
   const [capacityMins, setCapacityMins] = useState(2400);
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [pinSelectId, setPinSelectId] = useState('');
@@ -39,14 +67,15 @@ export const PlannersScreen: React.FC<{
   const [monthlyNotes, setMonthlyNotes] = useState('');
   const [monthlyGoals, setMonthlyGoals] = useState<CheckItem[]>([]);
   const [newGoalText, setNewGoalText] = useState('');
+  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
+  const [editingGoalText, setEditingGoalText] = useState('');
   const [focusSkillIds, setFocusSkillIds] = useState<string[]>([]);
 
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [skills, setSkills] = useState<SkillRecord[]>([]);
 
-  const [evTitle, setEvTitle] = useState('');
-  const [evDate, setEvDate] = useState(todayIso());
+  const [eventModal, setEventModal] = useState<EventDraft | null>(null);
 
   const loadWeekly = async () => {
     try {
@@ -103,6 +132,8 @@ export const PlannersScreen: React.FC<{
     else loadMonthly();
   }, [tab, weekStartDate, monthKey]);
 
+  const reloadCurrent = () => (tab === 'weekly' ? loadWeekly() : loadMonthly());
+
   const weekDays = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(`${weekStartDate}T00:00:00Z`);
     d.setUTCDate(d.getUTCDate() + i);
@@ -113,17 +144,32 @@ export const PlannersScreen: React.FC<{
     .filter((t) => !t.archived && t.due_date && t.due_date >= weekStartDate && t.due_date <= weekEndDate)
     .reduce((sum, t) => sum + t.estimated_minutes, 0);
 
-  const addEvent = async (e: React.FormEvent) => {
+  const saveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!evTitle.trim()) return;
+    if (!eventModal?.title.trim()) return;
     try {
-      await ipcInvoke('events.create', { title: evTitle.trim(), event_date: evDate, category: 'Planner' });
-      setEvTitle('');
-      onNotify('Event added.');
-      if (tab === 'weekly') loadWeekly();
-      else loadMonthly();
+      if (eventModal.id) {
+        await ipcInvoke('events.update', { ...eventModal, title: eventModal.title.trim() });
+        onNotify('Event updated.');
+      } else {
+        await ipcInvoke('events.create', { ...eventModal, title: eventModal.title.trim() });
+        onNotify('Event added.');
+      }
+      setEventModal(null);
+      reloadCurrent();
     } catch (err: unknown) {
-      onError((err as { message?: string })?.message ?? 'Could not add event.');
+      onError((err as { message?: string })?.message ?? 'Could not save event.');
+    }
+  };
+
+  const deleteEvent = async (id: string) => {
+    try {
+      await ipcInvoke('events.delete', { id });
+      onNotify('Event deleted.');
+      setEventModal(null);
+      reloadCurrent();
+    } catch (err: unknown) {
+      onError((err as { message?: string })?.message ?? 'Could not delete event.');
     }
   };
 
@@ -132,13 +178,9 @@ export const PlannersScreen: React.FC<{
   };
 
   const pinnedTasks = tasks.filter((t) => pinnedIds.includes(t.id));
-
   const [yr, mo] = monthKey.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
-  const monthDays = Array.from({ length: daysInMonth }, (_, i) => {
-    const dd = String(i + 1).padStart(2, '0');
-    return `${monthKey}-${dd}`;
-  });
+  const monthDays = Array.from({ length: daysInMonth }, (_, i) => `${monthKey}-${String(i + 1).padStart(2, '0')}`);
 
   return (
     <div>
@@ -147,21 +189,34 @@ export const PlannersScreen: React.FC<{
           <h1 className="page-title">Planners</h1>
           <p className="page-subtitle">Weekly capacity & pinned priorities honoring your week start, plus full monthly calendar grid.</p>
         </div>
-        <div className="tabs">
-          <button className={`tab ${tab === 'weekly' ? 'active' : ''}`} onClick={() => setTab('weekly')}>
-            <CalendarRange size={14} /> Weekly Planner
-          </button>
-          <button className={`tab ${tab === 'monthly' ? 'active' : ''}`} onClick={() => setTab('monthly')}>
-            <Calendar size={14} /> Monthly Planner
-          </button>
-        </div>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={writeFrozen}
+          onClick={() =>
+            setEventModal({
+              title: '',
+              event_date: todayIso(),
+              start_time: '10:00',
+              end_time: '11:00',
+              category: 'General',
+              notes: '',
+            })
+          }
+        >
+          <Plus size={15} /> Add Event
+        </button>
       </div>
 
-      <form className="card mb-4 flex-row" onSubmit={addEvent}>
-        <input className="input" style={{ flex: 1 }} value={evTitle} onChange={(e) => setEvTitle(e.target.value)} placeholder="Quick add calendar event (e.g., Architecture review)…" />
-        <input type="date" className="input" style={{ width: 'auto' }} value={evDate} onChange={(e) => setEvDate(e.target.value)} />
-        <button className="btn btn-primary" type="submit" disabled={writeFrozen}><Plus size={14} /> Add Event</button>
-      </form>
+      <HeaderFilterBar
+        ariaLabel="Planner view mode"
+        activeId={tab}
+        onSelect={(id) => setTab(id as 'weekly' | 'monthly')}
+        items={[
+          { id: 'weekly', label: 'Weekly Planner', icon: <CalendarRange size={14} /> },
+          { id: 'monthly', label: 'Monthly Planner', icon: <Calendar size={14} />, count: events.filter((e) => e.event_date.startsWith(monthKey)).length },
+        ]}
+      />
 
       {tab === 'weekly' ? (
         <>
@@ -173,8 +228,20 @@ export const PlannersScreen: React.FC<{
                 <span className="badge tabular">{formatMinutes(weeklyLoadMins)} / {formatMinutes(capacityMins)}</span>
               </div>
               <div className="row-actions">
-                <button className="btn btn-sm" onClick={() => setTab('monthly')}>Jump to Monthly →</button>
                 <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={writeFrozen}
+                  onClick={async () => {
+                    await ipcInvoke('planners.weekly.delete', { week_start_date: weekStartDate });
+                    onNotify('Weekly plan cleared.');
+                    loadWeekly();
+                  }}
+                >
+                  <Trash2 size={13} /> Clear
+                </button>
+                <button
+                  type="button"
                   className="btn btn-primary btn-sm"
                   disabled={writeFrozen}
                   onClick={async () => {
@@ -234,18 +301,32 @@ export const PlannersScreen: React.FC<{
                 </div>
                 {weeklyPriorities.map((item) => (
                   <div key={item.id} className="flex-between small" style={{ padding: '4px 0' }}>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      style={{ padding: 0, textDecoration: item.done ? 'line-through' : 'none' }}
-                      onClick={() => setWeeklyPriorities((prev) => prev.map((x) => (x.id === item.id ? { ...x, done: !x.done } : x)))}
-                    >
-                      {item.done ? <CheckSquare size={14} color="var(--success)" /> : <Square size={14} />}
-                      {item.text}
-                    </button>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setWeeklyPriorities((prev) => prev.filter((x) => x.id !== item.id))}>
-                      <Trash2 size={12} />
-                    </button>
+                    {editingPriorityId === item.id ? (
+                      <div className="flex-row" style={{ flex: 1 }}>
+                        <input className="input small" value={editingPriorityText} onChange={(e) => setEditingPriorityText(e.target.value)} autoFocus />
+                        <button type="button" className="btn btn-primary btn-sm" onClick={() => {
+                          setWeeklyPriorities((prev) => prev.map((x) => (x.id === item.id ? { ...x, text: editingPriorityText.trim() || x.text } : x)));
+                          setEditingPriorityId(null);
+                        }}><Check size={12} /></button>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingPriorityId(null)}><X size={12} /></button>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: 0, textDecoration: item.done ? 'line-through' : 'none' }}
+                          onClick={() => setWeeklyPriorities((prev) => prev.map((x) => (x.id === item.id ? { ...x, done: !x.done } : x)))}
+                        >
+                          {item.done ? <CheckSquare size={14} color="var(--success)" /> : <Square size={14} />}
+                          {item.text}
+                        </button>
+                        <div className="row-actions">
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setEditingPriorityId(item.id); setEditingPriorityText(item.text); }}><Pencil size={12} /></button>
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setWeeklyPriorities((prev) => prev.filter((x) => x.id !== item.id))}><Trash2 size={12} color="var(--danger)" /></button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 ))}
               </div>
@@ -287,7 +368,7 @@ export const PlannersScreen: React.FC<{
               </div>
             </div>
 
-            <div className="field mt-3">
+            <div className="field mt-3" style={{ marginBottom: 0 }}>
               <label className="field-label">Weekly Notes</label>
               <textarea className="textarea" value={weeklyNotes} onChange={(e) => setWeeklyNotes(e.target.value)} placeholder="Blockers, energy expectations, or reminders…" />
             </div>
@@ -301,10 +382,27 @@ export const PlannersScreen: React.FC<{
                 <div key={day} className="card" style={{ padding: 12 }}>
                   <div className="flex-between mb-2">
                     <strong className="tabular small">{day}</strong>
-                    <span className="badge tabular">{dayTasks.length + dayEvents.length}</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: 2 }}
+                      title={`Add event on ${day}`}
+                      onClick={() => setEventModal({ title: '', event_date: day, start_time: '09:00', end_time: '10:00', category: 'General', notes: '' })}
+                    >
+                      <Plus size={12} />
+                    </button>
                   </div>
                   {dayEvents.map((ev) => (
-                    <div key={ev.id} className="small badge badge-accent" style={{ display: 'block', marginBottom: 4, whiteSpace: 'normal' }}>{ev.title}</div>
+                    <button
+                      key={ev.id}
+                      type="button"
+                      className="small badge badge-accent"
+                      style={{ display: 'flex', justifyContent: 'space-between', width: '100%', marginBottom: 4, border: 0, cursor: 'pointer', whiteSpace: 'normal', textAlign: 'left' }}
+                      onClick={() => setEventModal(ev)}
+                    >
+                      <span>{ev.title}</span>
+                      <Pencil size={11} />
+                    </button>
                   ))}
                   {dayTasks.map((t) => (
                     <div key={t.id} className="small" style={{ padding: '4px 0', borderBottom: '1px solid var(--border-subtle)' }}>{t.task_name}</div>
@@ -319,26 +417,41 @@ export const PlannersScreen: React.FC<{
           <div className="card mb-4">
             <div className="flex-between mb-3">
               <input type="month" className="input" style={{ width: 'auto' }} value={monthKey} onChange={(e) => setMonthKey(e.target.value)} />
-              <button
-                className="btn btn-primary btn-sm"
-                disabled={writeFrozen}
-                onClick={async () => {
-                  try {
-                    await ipcInvoke('planners.monthly.upsert', {
-                      month_key: monthKey,
-                      main_focus: monthlyFocus,
-                      goals: monthlyGoals,
-                      focus_skill_ids: focusSkillIds,
-                      notes: monthlyNotes,
-                    });
-                    onNotify('Monthly plan saved.');
-                  } catch (err: unknown) {
-                    onError((err as { message?: string })?.message ?? 'Could not save monthly plan.');
-                  }
-                }}
-              >
-                <Save size={13} /> Save Month
-              </button>
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={writeFrozen}
+                  onClick={async () => {
+                    await ipcInvoke('planners.monthly.delete', { month_key: monthKey });
+                    onNotify('Monthly plan cleared.');
+                    loadMonthly();
+                  }}
+                >
+                  <Trash2 size={13} /> Clear
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={writeFrozen}
+                  onClick={async () => {
+                    try {
+                      await ipcInvoke('planners.monthly.upsert', {
+                        month_key: monthKey,
+                        main_focus: monthlyFocus,
+                        goals: monthlyGoals,
+                        focus_skill_ids: focusSkillIds,
+                        notes: monthlyNotes,
+                      });
+                      onNotify('Monthly plan saved.');
+                    } catch (err: unknown) {
+                      onError((err as { message?: string })?.message ?? 'Could not save monthly plan.');
+                    }
+                  }}
+                >
+                  <Save size={13} /> Save Month
+                </button>
+              </div>
             </div>
             <div className="grid-2">
               <div className="field">
@@ -385,22 +498,36 @@ export const PlannersScreen: React.FC<{
                 </div>
                 {monthlyGoals.map((g) => (
                   <div key={g.id} className="flex-between small" style={{ padding: '4px 0' }}>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      style={{ padding: 0, textDecoration: g.done ? 'line-through' : 'none' }}
-                      onClick={() => setMonthlyGoals((prev) => prev.map((x) => (x.id === g.id ? { ...x, done: !x.done } : x)))}
-                    >
-                      {g.done ? <CheckSquare size={14} color="var(--success)" /> : <Square size={14} />}
-                      {g.text}
-                    </button>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMonthlyGoals((prev) => prev.filter((x) => x.id !== g.id))}>
-                      <Trash2 size={12} />
-                    </button>
+                    {editingGoalId === g.id ? (
+                      <div className="flex-row" style={{ flex: 1 }}>
+                        <input className="input small" value={editingGoalText} onChange={(e) => setEditingGoalText(e.target.value)} autoFocus />
+                        <button type="button" className="btn btn-primary btn-sm" onClick={() => {
+                          setMonthlyGoals((prev) => prev.map((x) => (x.id === g.id ? { ...x, text: editingGoalText.trim() || x.text } : x)));
+                          setEditingGoalId(null);
+                        }}><Check size={12} /></button>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingGoalId(null)}><X size={12} /></button>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: 0, textDecoration: g.done ? 'line-through' : 'none' }}
+                          onClick={() => setMonthlyGoals((prev) => prev.map((x) => (x.id === g.id ? { ...x, done: !x.done } : x)))}
+                        >
+                          {g.done ? <CheckSquare size={14} color="var(--success)" /> : <Square size={14} />}
+                          {g.text}
+                        </button>
+                        <div className="row-actions">
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setEditingGoalId(g.id); setEditingGoalText(g.text); }}><Pencil size={12} /></button>
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMonthlyGoals((prev) => prev.filter((x) => x.id !== g.id))}><Trash2 size={12} color="var(--danger)" /></button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 ))}
               </div>
-              <div className="field">
+              <div className="field" style={{ marginBottom: 0 }}>
                 <label className="field-label">Monthly Reflection & Notes</label>
                 <textarea className="textarea" value={monthlyNotes} onChange={(e) => setMonthlyNotes(e.target.value)} placeholder="Big rocks, travel dates, exams, or themes for the month…" />
               </div>
@@ -410,32 +537,94 @@ export const PlannersScreen: React.FC<{
           <div className="card">
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 8 }}>
               {monthDays.map((day) => {
-                const countTasks = tasks.filter((t) => t.due_date === day).length;
-                const countEvents = events.filter((e) => e.event_date === day).length;
+                const dayTasks = tasks.filter((t) => t.due_date === day);
+                const dayEvents = events.filter((e) => e.event_date === day);
                 return (
-                  <button
+                  <div
                     key={day}
-                    type="button"
-                    onClick={() => { setWeekStartDate(day); setTab('weekly'); }}
                     style={{
-                      textAlign: 'left',
-                      minHeight: 74,
+                      minHeight: 78,
                       padding: 8,
                       borderRadius: 'var(--radius-sm)',
                       border: '1px solid var(--border-subtle)',
                       background: day === todayIso() ? 'var(--accent-soft)' : 'var(--bg-surface-alt)',
-                      cursor: 'pointer',
                     }}
                   >
-                    <div className="tabular small" style={{ fontWeight: 700 }}>{Number(day.slice(8))}</div>
-                    {countTasks > 0 && <div className="small badge mt-2">{countTasks} task(s)</div>}
-                    {countEvents > 0 && <div className="small badge badge-accent mt-2">{countEvents} event(s)</div>}
-                  </button>
+                    <div className="flex-between">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm tabular"
+                        style={{ padding: 0, fontWeight: 700 }}
+                        onClick={() => { setWeekStartDate(day); setTab('weekly'); }}
+                      >
+                        {Number(day.slice(8))}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: 2 }}
+                        onClick={() => setEventModal({ title: '', event_date: day, start_time: '10:00', end_time: '11:00', category: 'General', notes: '' })}
+                      >
+                        <Plus size={11} />
+                      </button>
+                    </div>
+                    {dayTasks.length > 0 && <div className="small badge mt-2">{dayTasks.length} task(s)</div>}
+                    {dayEvents.map((ev) => (
+                      <button
+                        key={ev.id}
+                        type="button"
+                        className="small badge badge-accent mt-2"
+                        style={{ border: 0, cursor: 'pointer', display: 'block', width: '100%', textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                        onClick={() => setEventModal(ev)}
+                      >
+                        {ev.title}
+                      </button>
+                    ))}
+                  </div>
                 );
               })}
             </div>
           </div>
         </>
+      )}
+
+      {/* Centered Add / Edit Calendar Event Modal */}
+      {eventModal && (
+        <ModalDialog
+          title={eventModal.id ? 'Edit Calendar Event' : 'Add Calendar Event'}
+          size="md"
+          onClose={() => setEventModal(null)}
+          footer={
+            <>
+              {eventModal.id && (
+                <button type="button" className="btn btn-danger" style={{ marginRight: 'auto' }} disabled={writeFrozen} onClick={() => deleteEvent(eventModal.id!)}>
+                  <Trash2 size={14} /> Delete
+                </button>
+              )}
+              <button type="button" className="btn" onClick={() => setEventModal(null)}>Cancel</button>
+              <button type="submit" form="event-editor-form" className="btn btn-primary" disabled={writeFrozen}>
+                {eventModal.id ? 'Save Event' : 'Create Event'}
+              </button>
+            </>
+          }
+        >
+          <form id="event-editor-form" onSubmit={saveEvent}>
+            <div className="field">
+              <label className="field-label">Title</label>
+              <input className="input" value={eventModal.title} onChange={(e) => setEventModal({ ...eventModal, title: e.target.value })} placeholder="e.g., Internship Technical Screen" required />
+            </div>
+            <div className="grid-3">
+              <div className="field"><label className="field-label">Date</label><input type="date" className="input" value={eventModal.event_date} onChange={(e) => setEventModal({ ...eventModal, event_date: e.target.value })} required /></div>
+              <div className="field"><label className="field-label">Start Time</label><input type="time" className="input" value={eventModal.start_time} onChange={(e) => setEventModal({ ...eventModal, start_time: e.target.value })} /></div>
+              <div className="field"><label className="field-label">End Time</label><input type="time" className="input" value={eventModal.end_time} onChange={(e) => setEventModal({ ...eventModal, end_time: e.target.value })} /></div>
+            </div>
+            <SelectWithManage label="Event Category" category="event_category" value={eventModal.category} options={options} onChange={(v) => setEventModal({ ...eventModal, category: v })} onManage={onManageDropdown} />
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label className="field-label">Notes</label>
+              <textarea className="textarea" value={eventModal.notes} onChange={(e) => setEventModal({ ...eventModal, notes: e.target.value })} placeholder="Agenda, location, or prep notes…" />
+            </div>
+          </form>
+        </ModalDialog>
       )}
     </div>
   );

@@ -16,6 +16,7 @@ This document is the authoritative contract between the build pipeline and `Wrap
 | `Database/` | **DEV-ONLY** | Rust DB/migration/backup source code |
 | `Security/` | **DEV-ONLY** | Rust Crypto/Keyring/Middleware/Validators source code |
 | `Setter/` | **DEV-ONLY** | Rust JSON schema adapter source code |
+| `Storage/` | **DEV-ONLY** | Rust local evidence storage & hardened ZIP archive crate (compiled into `daily-check-backend`) |
 | `ErrorHandling/` | **DEV-ONLY** | Rust error handling & redaction source code |
 | `AIAgent/` | **DEV-ONLY** | Rust BYOK AI engine source code |
 | `Roadmap/` | **DEV-ONLY** | Rust DAG roadmap engine source code |

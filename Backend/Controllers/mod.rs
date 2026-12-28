@@ -1,9 +1,10 @@
 use crate::models::{
-    apply_cascade_moves, archive_task, create_learning, create_skill, create_task, delete_learning,
-    delete_task, duplicate_task, get_settings_map, list_diary, list_dropdown_options, list_events,
+    add_dropdown_option, apply_cascade_moves, archive_task, create_learning, create_skill,
+    create_task, delete_custom_dropdown_option, delete_learning, delete_skill, delete_task,
+    duplicate_task, get_settings_map, list_diary, list_dropdown_options, list_events,
     list_learning, list_skills, list_tasks, merge_dropdown_option, preview_cascade_moves,
-    set_skill_archived, update_learning, update_skill, update_task, upsert_diary, CascadeMoveItem,
-    DiaryUpsertInput, LearningInput, SkillInput, TaskInput,
+    rename_dropdown_option, set_skill_archived, update_learning, update_skill, update_task,
+    upsert_diary, CascadeMoveItem, DiaryUpsertInput, LearningInput, SkillInput, TaskInput,
 };
 use crate::views::{
     build_analytics_dashboard, build_diary_day_bundle, build_overview_view, build_roadmap_views,
@@ -22,7 +23,7 @@ use daily_check_analytics::{compute_frozen_period_metrics, DiaryMetricInput, Lea
 use daily_check_database::backup::{
     export_backup, restore_backup, unwrap_maybe_encrypted_backup,
 };
-use daily_check_database::seeders::seed_workspace_defaults;
+use daily_check_database::seeders::{ensure_missing_preset_options, seed_workspace_defaults};
 use daily_check_database::{db_err, now_iso_utc, today_civil_date, WorkspaceDb, VAULT_HEADER_FILENAME};
 use daily_check_error::diagnostics::build_redacted_diagnostic_bundle;
 use daily_check_error::{AppError, AppResult, ErrorCode};
@@ -31,10 +32,10 @@ use daily_check_plugins::{
     PLUGIN_WALL_CLOCK_TIMEOUT,
 };
 use daily_check_roadmap::{
-    ensure_valid_dag, fork_nodes, import_roadmap_json, import_roadmap_markdown, ForkMode,
-    RoadmapEdge, RoadmapNode, SideQuest,
+    ensure_valid_dag, export_roadmap_json, export_roadmap_markdown, fork_nodes,
+    import_roadmap_json, import_roadmap_markdown, ForkMode, RoadmapEdge, RoadmapNode, SideQuest,
 };
-use daily_check_rubric::built_in_rubric_packs;
+use daily_check_rubric::{built_in_rubric_packs, ManualLevelOverride};
 use daily_check_security::crypto::fs_guard::{ensure_private_dir_0700, write_private_file_0600};
 use daily_check_security::crypto::kdf::KdfParams;
 use daily_check_security::crypto::vault::{MasterKey, VaultHeader};
@@ -43,8 +44,15 @@ use daily_check_security::middleware::allowlist::{classify_op, OpClass};
 use daily_check_security::middleware::session::SessionManager;
 use daily_check_security::middleware::throttle::UnlockThrottle;
 use daily_check_security::middleware::write_freeze::WriteFreezeCoordinator;
+use daily_check_security::validators::evidence::validate_evidence_ref;
 use daily_check_security::validators::text::validate_text;
+use daily_check_security::validators::url_path::validate_safe_path;
 use daily_check_setter::{inspect_backup_json, CURRENT_SCHEMA_VERSION};
+use daily_check_storage::{
+    attach_local_file, compute_storage_link_status, delete_evidence_file, export_storage_zip,
+    get_evidence_meta, import_storage_zip, list_evidence_files, preview_evidence_file,
+    resolve_verified_open_path,
+};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -339,6 +347,7 @@ impl MasterController {
                 match header.unlock_with_passphrase(passphrase) {
                     Ok(mk) => {
                         let db = WorkspaceDb::open_encrypted(&state.workspace_dir, &mk)?;
+                        let _ = ensure_missing_preset_options(&db, state.data_root.as_deref());
                         let token = state.session.issue();
                         state.db = Some(db);
                         state.master_key = Some(mk);
@@ -372,6 +381,7 @@ impl MasterController {
                 let mk = header.unlock_with_recovery_key(recovery_key)?;
                 let new_recovery = header.rotate_keys(&mk, new_passphrase, state.kdf_params)?;
                 let db = WorkspaceDb::open_encrypted(&state.workspace_dir, &mk)?;
+                let _ = ensure_missing_preset_options(&db, state.data_root.as_deref());
                 state.write_header(&header)?;
                 let token = state.session.issue();
                 state.db = Some(db);
@@ -420,20 +430,43 @@ impl MasterController {
             }
 
             "vault.inspect_backup" | "backup.inspect" => {
-                let raw_json = p["backup_json"].as_str().unwrap_or("");
+                let raw_bytes = if let Some(src) = p["source_path"].as_str().filter(|s| !s.trim().is_empty()) {
+                    let safe = validate_safe_path(std::path::Path::new(src))?;
+                    fs::read(&safe).map_err(|e| {
+                        AppError::new(ErrorCode::InvalidPath, "Could not read selected backup JSON file.")
+                            .with_internal(e.to_string())
+                    })?
+                } else {
+                    p["backup_json"].as_str().unwrap_or("").as_bytes().to_vec()
+                };
                 let passphrase = p["passphrase"].as_str();
-                let unwrapped = unwrap_maybe_encrypted_backup(raw_json.as_bytes(), passphrase)?;
+                let unwrapped = unwrap_maybe_encrypted_backup(&raw_bytes, passphrase)?;
                 let preview = inspect_backup_json(&unwrapped)?;
-                Ok((serde_json::to_value(preview).unwrap(), None))
+                let mut val = serde_json::to_value(preview).unwrap();
+                if let Some(db) = state.db.as_ref() {
+                    if let Ok(st) = compute_storage_link_status(db.conn(), &state.workspace_dir) {
+                        val["storage_status"] = serde_json::to_value(st).unwrap();
+                    }
+                }
+                Ok((val, None))
             }
 
             "vault.restore_from_backup" => {
-                let raw_json = p["backup_json"].as_str().unwrap_or("");
+                let raw_bytes = if let Some(src) = p["source_path"].as_str().filter(|s| !s.trim().is_empty()) {
+                    let safe = validate_safe_path(std::path::Path::new(src))?;
+                    fs::read(&safe).map_err(|e| {
+                        AppError::new(ErrorCode::InvalidPath, "Could not read selected backup JSON file.")
+                            .with_internal(e.to_string())
+                    })?
+                } else {
+                    p["backup_json"].as_str().unwrap_or("").as_bytes().to_vec()
+                };
                 let backup_pass = p["backup_passphrase"].as_str();
                 let ask_first = p["ask_first_confirmed"].as_bool().unwrap_or(false);
                 let mig_ok = p["migration_confirmed"].as_bool().unwrap_or(false);
                 let keep_notes = p["preserve_dropped_notes"].as_bool().unwrap_or(true);
                 let freeze = state.write_freeze.clone();
+                let ws_dir = state.workspace_dir.clone();
 
                 let db = state.db.as_mut().ok_or_else(|| {
                     AppError::new(
@@ -444,13 +477,18 @@ impl MasterController {
                 let res = restore_backup(
                     db,
                     &freeze,
-                    raw_json.as_bytes(),
+                    &raw_bytes,
                     backup_pass,
                     ask_first,
                     mig_ok,
                     keep_notes,
                 )?;
-                Ok((serde_json::to_value(res).unwrap(), None))
+                let storage_status = compute_storage_link_status(db.conn(), &ws_dir).ok();
+                let mut out = serde_json::to_value(res).unwrap();
+                if let Some(st) = storage_status {
+                    out["storage_status"] = serde_json::to_value(st).unwrap();
+                }
+                Ok((out, None))
             }
 
             "diagnostics.redacted" => {
@@ -569,6 +607,11 @@ impl MasterController {
                 set_skill_archived(db.conn(), p["id"].as_str().unwrap_or(""), false)?;
                 Ok((json!({ "restored": true }), None))
             }
+            "skills.delete" => {
+                let db = require_db(&state)?;
+                delete_skill(db.conn(), p["id"].as_str().unwrap_or(""))?;
+                Ok((json!({ "deleted": true }), None))
+            }
             "rubric.get" => {
                 let db = require_db(&state)?;
                 let packs = built_in_rubric_packs();
@@ -578,6 +621,133 @@ impl MasterController {
                     .map(|sid| evaluate_skill_rubric_view(db.conn(), sid))
                     .transpose()?;
                 Ok((json!({ "packs": packs, "evaluation": eval }), None))
+            }
+            "rubric.update_progress" => {
+                // Protect underlying rubric criteria definitions — strictly refuse any rule-edit fields!
+                for forbidden in [
+                    "levels",
+                    "criteria",
+                    "rules",
+                    "pack",
+                    "packs",
+                    "min_sessions",
+                    "min_total_minutes",
+                    "min_projects",
+                    "min_evidence_links",
+                    "min_outcomes",
+                    "offline_exercise",
+                ] {
+                    if p.get(forbidden).is_some() {
+                        return Err(AppError::new(
+                            ErrorCode::ForbiddenFieldModified,
+                            "Underlying rubric rules and criteria are protected and read-only. You can only update your personal level progress and evidence.",
+                        ));
+                    }
+                }
+
+                let db = require_db(&state)?;
+                let skill_id = p["skill_id"].as_str().unwrap_or("").trim().to_string();
+                if skill_id.is_empty() {
+                    return Err(AppError::new(ErrorCode::ValidationFailed, "Select a skill first."));
+                }
+                // Confirm skill exists
+                let _exists: i64 = db
+                    .conn()
+                    .query_row("SELECT COUNT(*) FROM skills WHERE id = ?1", params![skill_id], |r| r.get(0))
+                    .unwrap_or(0);
+                if _exists == 0 {
+                    return Err(AppError::new(ErrorCode::NotFound, "Selected skill was not found."));
+                }
+
+                let pack = &built_in_rubric_packs()[0];
+                let raw_overrides = p["overrides"].as_array().cloned().unwrap_or_default();
+                let mut clean_overrides: Vec<ManualLevelOverride> = Vec::new();
+                for item in raw_overrides {
+                    let level = item["level"].as_u64().unwrap_or(0) as u8;
+                    if !(1..=5).contains(&level) {
+                        return Err(AppError::new(
+                            ErrorCode::ValidationFailed,
+                            "Rubric level must be between 1 and 5.",
+                        ));
+                    }
+                    let manual_completed = item["manual_completed"].as_bool().unwrap_or(false);
+                    let evidence_link = validate_evidence_ref(
+                        "evidence_link",
+                        item["evidence_link"].as_str().unwrap_or(""),
+                    )?;
+                    let notes = validate_text(
+                        "notes",
+                        item["notes"].as_str().unwrap_or(""),
+                        1000,
+                        false,
+                    )?;
+                    clean_overrides.retain(|o| o.level != level);
+                    clean_overrides.push(ManualLevelOverride {
+                        level,
+                        manual_completed,
+                        evidence_link,
+                        notes,
+                    });
+                }
+                clean_overrides.sort_by_key(|o| o.level);
+
+                let now = now_iso_utc();
+                let existing_id: Option<String> = db
+                    .conn()
+                    .query_row(
+                        "SELECT id FROM rubric_evaluations WHERE skill_id = ?1 AND pack_id = ?2 LIMIT 1",
+                        params![skill_id, pack.id],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                let eval_id = existing_id.unwrap_or_else(|| Uuid::now_v7().to_string());
+                let overrides_json = serde_json::to_string(&clean_overrides).unwrap_or_else(|_| "[]".into());
+
+                // Compute updated evaluation with overrides
+                let recs: Vec<daily_check_rubric::LearningEvidenceRecord> = list_learning(db.conn(), Some(&skill_id))?
+                    .into_iter()
+                    .map(|l| daily_check_rubric::LearningEvidenceRecord {
+                        minutes_spent: l.minutes_spent,
+                        practice_project: l.practice_project,
+                        evidence_link: l.evidence_link,
+                        outcome: l.outcome,
+                    })
+                    .collect();
+                let eval = daily_check_rubric::evaluate_skill_rubric_with_overrides(pack, &recs, &clean_overrides);
+
+                db.conn()
+                    .execute(
+                        "INSERT INTO rubric_evaluations
+                         (id, skill_id, pack_id, achieved_level, level_statuses_json, next_missing_criterion, evaluated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                         ON CONFLICT(id) DO UPDATE SET
+                            achieved_level = excluded.achieved_level,
+                            level_statuses_json = excluded.level_statuses_json,
+                            next_missing_criterion = excluded.next_missing_criterion,
+                            evaluated_at = excluded.evaluated_at",
+                        params![
+                            eval_id,
+                            skill_id,
+                            pack.id,
+                            eval.achieved_level as i64,
+                            overrides_json,
+                            eval.next_missing_criterion,
+                            now
+                        ],
+                    )
+                    .map_err(db_err)?;
+
+                if p["sync_skill_level"].as_bool().unwrap_or(false) {
+                    let synced_lvl = (eval.achieved_level as i64).clamp(1, 5);
+                    db.conn()
+                        .execute(
+                            "UPDATE skills SET current_level = ?1, progress_pct = ?2, rev = rev + 1, updated_at = ?3 WHERE id = ?4",
+                            params![synced_lvl, eval.progress_pct.clamp(0, 100), now, skill_id],
+                        )
+                        .map_err(db_err)?;
+                }
+
+                Ok((json!({ "packs": built_in_rubric_packs(), "evaluation": eval }), None))
             }
             "learning.list" => {
                 let db = require_db(&state)?;
@@ -638,6 +808,14 @@ impl MasterController {
                     )
                     .map_err(db_err)?;
                 Ok((json!({ "archived": true }), None))
+            }
+            "diary.delete" => {
+                let db = require_db(&state)?;
+                let id = p["id"].as_str().unwrap_or("");
+                db.conn()
+                    .execute("DELETE FROM diary_entries WHERE id = ?1", params![id])
+                    .map_err(db_err)?;
+                Ok((json!({ "deleted": true }), None))
             }
             "events.create" => {
                 let db = require_db(&state)?;
@@ -748,6 +926,14 @@ impl MasterController {
                     .map_err(db_err)?;
                 Ok((json!({ "saved": true }), None))
             }
+            "planners.weekly.delete" => {
+                let db = require_db(&state)?;
+                let ws = p["week_start_date"].as_str().unwrap_or("");
+                db.conn()
+                    .execute("DELETE FROM weekly_plans WHERE week_start_date = ?1", params![ws])
+                    .map_err(db_err)?;
+                Ok((json!({ "deleted": true }), None))
+            }
             "planners.monthly.get" => {
                 let db = require_db(&state)?;
                 let month_key = p["month_key"].as_str().unwrap_or("").to_string();
@@ -806,6 +992,15 @@ impl MasterController {
                 Ok((json!({ "saved": true }), None))
             }
 
+            "planners.monthly.delete" => {
+                let db = require_db(&state)?;
+                let mk = p["month_key"].as_str().unwrap_or("");
+                db.conn()
+                    .execute("DELETE FROM monthly_plans WHERE month_key = ?1", params![mk])
+                    .map_err(db_err)?;
+                Ok((json!({ "deleted": true }), None))
+            }
+
             // ==================== Roadmaps ====================
             "roadmaps.list" => {
                 let db = require_db(&state)?;
@@ -816,27 +1011,126 @@ impl MasterController {
                 let db = require_db(&state)?;
                 let id = Uuid::now_v7().to_string();
                 let title = validate_text("title", p["title"].as_str().unwrap_or(""), 160, true)?;
+                let desc = validate_text("description", p["description"].as_str().unwrap_or(""), 1000, false)?;
                 let nodes: Vec<RoadmapNode> =
                     serde_json::from_value(p["nodes"].clone()).unwrap_or_default();
                 let edges: Vec<RoadmapEdge> =
                     serde_json::from_value(p["edges"].clone()).unwrap_or_default();
+                let side_quests: Vec<SideQuest> =
+                    serde_json::from_value(p["side_quests"].clone()).unwrap_or_default();
                 ensure_valid_dag(&nodes, &edges)?;
                 let now = now_iso_utc();
                 db.conn()
                     .execute(
                         "INSERT INTO roadmaps (id, title, description, status, nodes_json, edges_json, side_quests_json, archived, rev, updated_at)
-                         VALUES (?1, ?2, ?3, 'draft', ?4, ?5, '[]', 0, 1, ?6)",
+                         VALUES (?1, ?2, ?3, 'draft', ?4, ?5, ?6, 0, 1, ?7)",
                         params![
                             id,
                             title,
-                            p["description"].as_str().unwrap_or(""),
+                            desc,
                             serde_json::to_string(&nodes).unwrap_or_else(|_| "[]".into()),
                             serde_json::to_string(&edges).unwrap_or_else(|_| "[]".into()),
+                            serde_json::to_string(&side_quests).unwrap_or_else(|_| "[]".into()),
                             now
                         ],
                     )
                     .map_err(db_err)?;
                 Ok((json!({ "id": id }), None))
+            }
+            "roadmaps.update" => {
+                let db = require_db(&state)?;
+                let id = p["id"].as_str().unwrap_or("");
+                let (curr_title, curr_desc, curr_status, curr_nodes, curr_edges, curr_sq): (
+                    String, String, String, String, String, String,
+                ) = db
+                    .conn()
+                    .query_row(
+                        "SELECT title, description, status, nodes_json, edges_json, side_quests_json FROM roadmaps WHERE id = ?1",
+                        params![id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                    )
+                    .map_err(|_| AppError::new(ErrorCode::NotFound, "Roadmap not found."))?;
+                let title = if let Some(t) = p.get("title").and_then(|v| v.as_str()) {
+                    validate_text("title", t, 160, true)?
+                } else {
+                    curr_title
+                };
+                let desc = if let Some(d) = p.get("description").and_then(|v| v.as_str()) {
+                    validate_text("description", d, 1000, false)?
+                } else {
+                    curr_desc
+                };
+                let status = p
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| matches!(*s, "draft" | "active" | "completed"))
+                    .map(String::from)
+                    .unwrap_or(curr_status);
+                let nodes: Vec<RoadmapNode> = match p.get("nodes").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                        AppError::new(ErrorCode::ValidationFailed, "Invalid roadmap nodes array.")
+                            .with_internal(e.to_string())
+                    })?,
+                    None => serde_json::from_str(&curr_nodes).unwrap_or_default(),
+                };
+                let edges: Vec<RoadmapEdge> = match p.get("edges").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                        AppError::new(ErrorCode::ValidationFailed, "Invalid roadmap edges array.")
+                            .with_internal(e.to_string())
+                    })?,
+                    None => serde_json::from_str(&curr_edges).unwrap_or_default(),
+                };
+                let side_quests: Vec<SideQuest> = match p.get("side_quests").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value(v.clone()).unwrap_or_default(),
+                    None => serde_json::from_str(&curr_sq).unwrap_or_default(),
+                };
+                ensure_valid_dag(&nodes, &edges)?;
+                let now = now_iso_utc();
+                db.conn()
+                    .execute(
+                        "UPDATE roadmaps SET title = ?1, description = ?2, status = ?3, nodes_json = ?4, edges_json = ?5, side_quests_json = ?6, rev = rev + 1, updated_at = ?7 WHERE id = ?8",
+                        params![
+                            title,
+                            desc,
+                            status,
+                            serde_json::to_string(&nodes).unwrap_or_else(|_| "[]".into()),
+                            serde_json::to_string(&edges).unwrap_or_else(|_| "[]".into()),
+                            serde_json::to_string(&side_quests).unwrap_or_else(|_| "[]".into()),
+                            now,
+                            id
+                        ],
+                    )
+                    .map_err(db_err)?;
+                Ok((json!({ "updated": true }), None))
+            }
+            "roadmaps.export" => {
+                let db = require_db(&state)?;
+                let id = p["id"].as_str().unwrap_or("");
+                let format = p["format"].as_str().unwrap_or("json");
+                let (title, desc, nodes_raw, edges_raw, sq_raw): (String, String, String, String, String) = db
+                    .conn()
+                    .query_row(
+                        "SELECT title, description, nodes_json, edges_json, side_quests_json FROM roadmaps WHERE id = ?1",
+                        params![id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    )
+                    .map_err(|_| AppError::new(ErrorCode::NotFound, "Roadmap not found."))?;
+                let nodes: Vec<RoadmapNode> = serde_json::from_str(&nodes_raw).unwrap_or_default();
+                let edges: Vec<RoadmapEdge> = serde_json::from_str(&edges_raw).unwrap_or_default();
+                let side_quests: Vec<SideQuest> = serde_json::from_str(&sq_raw).unwrap_or_default();
+                let content = if format == "markdown" {
+                    export_roadmap_markdown(&title, &desc, &nodes, &edges)
+                } else {
+                    export_roadmap_json(&title, &desc, &nodes, &edges, &side_quests)?
+                };
+                Ok((json!({ "title": title, "format": format, "content": content }), None))
+            }
+            "roadmaps.delete" => {
+                let db = require_db(&state)?;
+                db.conn()
+                    .execute("DELETE FROM roadmaps WHERE id = ?1", params![p["id"].as_str().unwrap_or("")])
+                    .map_err(db_err)?;
+                Ok((json!({ "deleted": true }), None))
             }
             "roadmaps.activate" => {
                 let db = require_db(&state)?;
@@ -1057,6 +1351,13 @@ impl MasterController {
                     .map_err(db_err)?;
                 Ok((serde_json::to_value(metrics).unwrap(), None))
             }
+            "analytics.reviews.delete" => {
+                let db = require_db(&state)?;
+                db.conn()
+                    .execute("DELETE FROM periodic_reviews WHERE id = ?1", params![p["id"].as_str().unwrap_or("")])
+                    .map_err(db_err)?;
+                Ok((json!({ "deleted": true }), None))
+            }
 
             // ==================== Dropdowns, Settings & Guide ====================
             "dropdowns.list" => {
@@ -1066,28 +1367,27 @@ impl MasterController {
             }
             "dropdowns.add" => {
                 let db = require_db(&state)?;
-                let cat = validate_text("category", p["category"].as_str().unwrap_or(""), 64, true)?;
-                let val = validate_text("value", p["value"].as_str().unwrap_or(""), 80, true)?;
-                let label = validate_text("label", p["label"].as_str().unwrap_or(&val), 100, true)?;
+                let cat = p["category"].as_str().unwrap_or("");
+                let val = p["value"].as_str().unwrap_or_else(|| p["label"].as_str().unwrap_or(""));
+                let label = p["label"].as_str().unwrap_or(val);
                 let color = p["color_token"].as_str().unwrap_or("accent");
-                let id = Uuid::now_v7().to_string();
-                db.conn()
-                    .execute(
-                        "INSERT INTO dropdown_options (id, category, value, label, color_token, sort_order, is_active, is_preset)
-                         VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(sort_order),0)+1 FROM dropdown_options WHERE category=?2), 1, 0)",
-                        params![id, cat, val, label, color],
-                    )
-                    .map_err(db_err)?;
-                Ok((json!({ "id": id }), None))
+                let created = add_dropdown_option(db.conn(), cat, val, label, color)?;
+                Ok((serde_json::to_value(created).unwrap(), None))
             }
             "dropdowns.rename" => {
                 let db = require_db(&state)?;
                 let id = p["id"].as_str().unwrap_or("");
-                let label = validate_text("label", p["label"].as_str().unwrap_or(""), 100, true)?;
-                db.conn()
-                    .execute("UPDATE dropdown_options SET label = ?1 WHERE id = ?2", params![label, id])
-                    .map_err(db_err)?;
-                Ok((json!({ "ok": true }), None))
+                let label = p["label"].as_str().unwrap_or("");
+                let color = p["color_token"].as_str();
+                let updated = rename_dropdown_option(db.conn(), id, label, color)?;
+                Ok((serde_json::to_value(updated).unwrap(), None))
+            }
+            "dropdowns.delete" => {
+                let id = p["id"].as_str().unwrap_or("").to_string();
+                let reassign_to = p["reassign_to"].as_str().map(String::from);
+                let db = state.db.as_mut().ok_or_else(|| AppError::new(ErrorCode::VaultLocked, "Workspace is locked."))?;
+                let reassigned = delete_custom_dropdown_option(db.conn_mut(), &id, reassign_to.as_deref())?;
+                Ok((json!({ "deleted": true, "reassigned_records": reassigned }), None))
             }
             "dropdowns.reorder" => {
                 let db = require_db(&state)?;
@@ -1166,29 +1466,119 @@ impl MasterController {
                 Ok((json!({ "saved": true }), None))
             }
 
+            // ==================== Local Evidence Storage ====================
+            "storage.status" => {
+                let db = require_db(&state)?;
+                let st = compute_storage_link_status(db.conn(), &state.workspace_dir)?;
+                Ok((serde_json::to_value(st).unwrap(), None))
+            }
+            "storage.list" => {
+                let db = require_db(&state)?;
+                let files = list_evidence_files(db.conn())?;
+                Ok((serde_json::to_value(files).unwrap(), None))
+            }
+            "storage.get_meta" => {
+                let db = require_db(&state)?;
+                let id = p["file_id"].as_str().unwrap_or("");
+                let meta = get_evidence_meta(db.conn(), id)?;
+                Ok((serde_json::to_value(meta).unwrap(), None))
+            }
+            "storage.attach_file" => {
+                let db = require_db(&state)?;
+                let src = p["source_path"].as_str().unwrap_or("");
+                let meta = attach_local_file(db.conn(), &state.workspace_dir, std::path::Path::new(src))?;
+                state.log_event("Evidence file validated and stored locally (0600).");
+                Ok((serde_json::to_value(meta).unwrap(), None))
+            }
+            "storage.preview" => {
+                let db = require_db(&state)?;
+                let id = p["file_id"].as_str().unwrap_or("");
+                let prev = preview_evidence_file(db.conn(), &state.workspace_dir, id)?;
+                Ok((serde_json::to_value(prev).unwrap(), None))
+            }
+            "storage.resolve_open_path" => {
+                let db = require_db(&state)?;
+                let id = p["file_id"].as_str().unwrap_or("");
+                let verified_path = resolve_verified_open_path(db.conn(), &state.workspace_dir, id)?;
+                Ok((json!({ "path": verified_path.to_string_lossy() }), None))
+            }
+            "storage.delete_file" => {
+                let db = require_db(&state)?;
+                let id = p["file_id"].as_str().unwrap_or("");
+                let clear_refs = p["clear_references"].as_bool().unwrap_or(false);
+                delete_evidence_file(db.conn(), &state.workspace_dir, id, clear_refs)?;
+                Ok((json!({ "deleted": true }), None))
+            }
+            "storage.export_zip" => {
+                let ask_first = p["ask_first_confirmed"].as_bool().unwrap_or(false);
+                let dest = p["dest_path"].as_str().unwrap_or("");
+                let freeze = state.write_freeze.clone();
+                let db = require_db(&state)?;
+                let res = export_storage_zip(db.conn(), &state.workspace_dir, &freeze, ask_first, std::path::Path::new(dest))?;
+                state.log_event("Evidence storage ZIP exported under Write-Freeze lock.");
+                Ok((serde_json::to_value(res).unwrap(), None))
+            }
+            "storage.import_zip" => {
+                let ask_first = p["ask_first_confirmed"].as_bool().unwrap_or(false);
+                let src = p["source_path"].as_str().unwrap_or("");
+                let freeze = state.write_freeze.clone();
+                let ws_dir = state.workspace_dir.clone();
+                let db = state.db.as_mut().ok_or_else(|| AppError::new(ErrorCode::VaultLocked, "Workspace is locked."))?;
+                let res = import_storage_zip(db.conn_mut(), &ws_dir, &freeze, ask_first, std::path::Path::new(src))?;
+                state.log_event("Evidence storage ZIP imported safely under Write-Freeze lock.");
+                Ok((serde_json::to_value(res).unwrap(), None))
+            }
+
             // ==================== Backup / Restore (Write-Freeze) ====================
             "backup.export" => {
                 let ask_first = p["ask_first_confirmed"].as_bool().unwrap_or(false);
                 let backup_pass = p["backup_passphrase"].as_str();
                 let allow_plain = p["allow_plaintext"].as_bool().unwrap_or(false);
+                let dest_path = p["dest_path"].as_str().filter(|s| !s.trim().is_empty()).map(String::from);
                 let freeze = state.write_freeze.clone();
                 let kdf = state.kdf_params;
                 let db = require_db(&state)?;
                 let res = export_backup(db, &freeze, ask_first, backup_pass, allow_plain, kdf)?;
+                if let Some(ref dest) = dest_path {
+                    let safe = validate_safe_path(std::path::Path::new(dest))?;
+                    write_private_file_0600(&safe, res.payload_json.as_bytes())?;
+                }
+                let storage_status = compute_storage_link_status(db.conn(), &state.workspace_dir).ok();
                 state.log_event("Backup exported under Write-Freeze lock.");
-                Ok((serde_json::to_value(res).unwrap(), None))
+                let mut val = serde_json::to_value(&res).unwrap();
+                if let Some(ref dest) = dest_path {
+                    val["dest_path"] = json!(dest);
+                }
+                if let Some(st) = storage_status {
+                    val["storage_status"] = serde_json::to_value(st).unwrap();
+                }
+                Ok((val, None))
             }
             "backup.restore" => {
-                let raw_json = p["backup_json"].as_str().unwrap_or("");
+                let raw_bytes = if let Some(src) = p["source_path"].as_str().filter(|s| !s.trim().is_empty()) {
+                    let safe = validate_safe_path(std::path::Path::new(src))?;
+                    fs::read(&safe).map_err(|e| {
+                        AppError::new(ErrorCode::InvalidPath, "Could not read selected backup JSON file.")
+                            .with_internal(e.to_string())
+                    })?
+                } else {
+                    p["backup_json"].as_str().unwrap_or("").as_bytes().to_vec()
+                };
                 let backup_pass = p["backup_passphrase"].as_str();
                 let ask_first = p["ask_first_confirmed"].as_bool().unwrap_or(false);
                 let mig_ok = p["migration_confirmed"].as_bool().unwrap_or(false);
                 let keep_notes = p["preserve_dropped_notes"].as_bool().unwrap_or(true);
                 let freeze = state.write_freeze.clone();
+                let ws_dir = state.workspace_dir.clone();
                 let db = state.db.as_mut().ok_or_else(|| AppError::new(ErrorCode::VaultLocked, "Workspace is locked."))?;
-                let res = restore_backup(db, &freeze, raw_json.as_bytes(), backup_pass, ask_first, mig_ok, keep_notes)?;
+                let res = restore_backup(db, &freeze, &raw_bytes, backup_pass, ask_first, mig_ok, keep_notes)?;
+                let storage_status = compute_storage_link_status(db.conn(), &ws_dir).ok();
                 state.log_event("Backup restored via Setter under Write-Freeze lock.");
-                Ok((serde_json::to_value(res).unwrap(), None))
+                let mut val = serde_json::to_value(res).unwrap();
+                if let Some(st) = storage_status {
+                    val["storage_status"] = serde_json::to_value(st).unwrap();
+                }
+                Ok((val, None))
             }
 
             // ==================== AI Agent (BYOK) ====================
@@ -1426,6 +1816,14 @@ impl MasterController {
                     .execute("UPDATE plugins_registry SET revoked = 1, granted_permissions_json = '[]' WHERE id = ?1", params![id])
                     .map_err(db_err)?;
                 Ok((json!({ "revoked": true }), None))
+            }
+            "plugins.delete" => {
+                let db = require_db(&state)?;
+                let id = p["id"].as_str().unwrap_or("");
+                db.conn()
+                    .execute("DELETE FROM plugins_registry WHERE id = ?1", params![id])
+                    .map_err(db_err)?;
+                Ok((json!({ "deleted": true }), None))
             }
             "plugins.run" => {
                 let id = p["id"].as_str().unwrap_or("");

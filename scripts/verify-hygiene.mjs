@@ -21,7 +21,7 @@ const requiredDirs = [
   'Frontend/CoreFeatures/AIAgent', 'Frontend/CoreFeatures/Dropdowns', 'Frontend/CoreFeatures/Settings',
   'Frontend/CoreFeatures/Plugins', 'Frontend/CoreFeatures/Guide', 'Frontend/CoreFeatures/SharedUI',
   'Frontend/public/assets/images', 'Frontend/public/assets/svg',
-  'Database', 'Setter',
+  'Database', 'Setter', 'Storage',
   'Security/Validators', 'Security/Middleware', 'Security/Crypto', 'Security/Keyring',
   'ErrorHandling',
   'AIAgent/Providers', 'AIAgent/ReadMode', 'AIAgent/ModifyMode', 'AIAgent/UsageTracker', 'AIAgent/Permissions',
@@ -71,7 +71,7 @@ check(protoSrc.includes("connect-src 'none'"), "Missing connect-src 'none' in Wr
 
 // 5. WRAP_MANIFEST.md exclusions reflected in Wrap/electron-builder.yml
 const builderYml = fs.readFileSync(path.join(root, 'Wrap', 'electron-builder.yml'), 'utf8');
-for (const excl of ['!Backend/**', '!Database/**', '!Security/**', '!Testing/**', '!Docs/AI/**', '!AgentLogs/**', '!**/*.map']) {
+for (const excl of ['!Backend/**', '!Database/**', '!Security/**', '!Storage/**', '!Testing/**', '!Docs/AI/**', '!AgentLogs/**', '!**/*.map']) {
   check(builderYml.includes(excl), `electron-builder.yml missing exclusion: ${excl}`);
 }
 

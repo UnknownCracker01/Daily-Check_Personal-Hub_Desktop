@@ -231,6 +231,17 @@ CREATE TABLE IF NOT EXISTS plugins_registry (
     installed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS evidence_files (
+    id TEXT PRIMARY KEY NOT NULL,
+    stored_filename TEXT UNIQUE NOT NULL,
+    display_name TEXT NOT NULL,
+    extension TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    sha256_hex TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_skill ON tasks(skill_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due_date);

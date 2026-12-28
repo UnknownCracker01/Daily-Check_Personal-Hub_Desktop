@@ -27,6 +27,7 @@ pub const PORTABLE_TABLES_FK_ORDER: &[&str] = &[
     "roadmaps",
     "rubric_evaluations",
     "periodic_reviews",
+    "evidence_files",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

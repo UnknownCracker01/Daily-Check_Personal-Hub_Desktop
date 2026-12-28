@@ -36,21 +36,25 @@ All operations traverse `window.dailyCheckHub.invoke(op, payload)` -> Electron M
 - `ai.proposals.list` — list pending/applied/undone Modify Mode proposals
 - `backup.inspect` — inspect backup file with `Setter/` migration preview
 - `write_freeze.status` — read active Write-Freeze state
+- `storage.status` / `storage.list` / `storage.get_meta` / `storage.preview` / `storage.resolve_open_path` — inspect/verify local evidence files (`0700`/`0600` + SHA-256)
+- `roadmaps.export` — export roadmap DAG as safe JSON or Markdown
 - `guide.status` — read Dynamic Guide tour completion/skip state
 
 ## Authenticated Mutating Ops (Session token required, BLOCKED during Write-Freeze)
 - `vault.change_passphrase` / `vault.rotate_recovery_key`
 - `tasks.create` / `tasks.update` / `tasks.duplicate` / `tasks.archive` / `tasks.delete` / `tasks.apply_cascade`
-- `skills.create` / `skills.update` / `skills.archive` / `skills.restore`
+- `skills.create` / `skills.update` / `skills.archive` / `skills.restore` / `skills.delete`
+- `rubric.update_progress` — persist manual level check-offs/evidence (rejects criteria rule tampering)
 - `learning.create` / `learning.update` / `learning.delete`
-- `diary.upsert` / `diary.archive`
+- `diary.upsert` / `diary.archive` / `diary.delete`
 - `events.create` / `events.update` / `events.delete`
-- `planners.weekly.upsert` / `planners.monthly.upsert`
-- `roadmaps.create` / `roadmaps.activate` / `roadmaps.import` / `roadmaps.fork` / `roadmaps.update_node_mapping` / `roadmaps.add_side_quest` / `roadmaps.toggle_side_quest` / `roadmaps.archive`
-- `analytics.reviews.freeze`
-- `dropdowns.add` / `dropdowns.rename` / `dropdowns.reorder` / `dropdowns.toggle_active` / `dropdowns.merge`
+- `planners.weekly.upsert` / `planners.weekly.delete` / `planners.monthly.upsert` / `planners.monthly.delete`
+- `roadmaps.create` / `roadmaps.update` / `roadmaps.activate` / `roadmaps.import` / `roadmaps.fork` / `roadmaps.update_node_mapping` / `roadmaps.add_side_quest` / `roadmaps.toggle_side_quest` / `roadmaps.archive` / `roadmaps.delete`
+- `analytics.reviews.freeze` / `analytics.reviews.delete`
+- `dropdowns.add` / `dropdowns.rename` / `dropdowns.reorder` / `dropdowns.toggle_active` / `dropdowns.merge` / `dropdowns.delete` (custom only; presets protected)
+- `storage.attach_file` / `storage.delete_file`
 - `settings.update` / `guide.update`
 - `ai.key.save` / `ai.key.remove` / `ai.key.test`
 - `ai.read.ask` / `ai.modify.propose` / `ai.modify.approve` / `ai.modify.reject` / `ai.modify.undo`
-- `plugins.install` / `plugins.set_grants` / `plugins.revoke` / `plugins.run`
-- `backup.export` / `backup.restore` (requires explicit Ask-First confirmation token; acquires `WriteFreezeLease`)
+- `plugins.install` / `plugins.set_grants` / `plugins.revoke` / `plugins.delete` / `plugins.run`
+- `backup.export` / `backup.restore` / `storage.export_zip` / `storage.import_zip` (requires explicit Ask-First confirmation token; acquires `WriteFreezeLease`)

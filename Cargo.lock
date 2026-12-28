@@ -688,6 +688,7 @@ dependencies = [
  "daily-check-rubric",
  "daily-check-security",
  "daily-check-setter",
+ "daily-check-storage",
  "ed25519-dalek",
  "hex",
  "jiff",
@@ -796,6 +797,23 @@ dependencies = [
  "daily-check-security",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "daily-check-storage"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "crc32fast",
+ "daily-check-error",
+ "daily-check-security",
+ "hex",
+ "jiff",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
 ]
 
 [[package]]

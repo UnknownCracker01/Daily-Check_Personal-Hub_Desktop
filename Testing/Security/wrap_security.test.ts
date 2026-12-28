@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { resolveSafeAssetPath, STRICT_CSP } from '../../Wrap/src/protocol';
-import { ALLOWED_IPC_OPS, encodeFrame, FramedIpcBridge, TRUSTED_APP_ORIGIN } from '../../Wrap/src/ipcBridge';
+import { ALLOWED_IPC_OPS, encodeFrame, extractOrigin, FramedIpcBridge, TRUSTED_APP_ORIGIN } from '../../Wrap/src/ipcBridge';
 import { markBootHealthy, recordBootAttempt } from '../../Wrap/src/recoverySlots';
 
 const require = createRequire(import.meta.url);
@@ -37,6 +37,15 @@ describe('Wrap Hardening, CSP, Path Traversal, Fuses & Recovery Slots', () => {
     const badOrigin = await bridge.invoke('vault.status', {}, { origin: 'https://evil.example.com' });
     expect(badOrigin.ok).toBe(false);
     expect(badOrigin.error?.code).toBe('INVALID_ORIGIN');
+
+    const emptyOrigin = await bridge.invoke('vault.status', {}, { origin: '' });
+    expect(emptyOrigin.ok).toBe(false);
+    expect(emptyOrigin.error?.code).toBe('INVALID_ORIGIN');
+
+    expect(extractOrigin('app://hub/index.html')).toBe(TRUSTED_APP_ORIGIN);
+    expect(extractOrigin('app://evil/index.html')).toBe('app://evil');
+    expect(extractOrigin('file:///etc/passwd')).toBe('');
+    expect(extractOrigin('https://evil.example.com/page')).toBe('https://evil.example.com');
 
     expect(ALLOWED_IPC_OPS.has('vault.status')).toBe(true);
     expect(ALLOWED_IPC_OPS.has('exec.command')).toBe(false);

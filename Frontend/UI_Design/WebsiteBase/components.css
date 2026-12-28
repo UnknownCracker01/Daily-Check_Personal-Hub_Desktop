@@ -255,43 +255,255 @@
 .banner-success { background: var(--success-soft); color: var(--success); border: 1px solid var(--success); }
 .banner-info { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent); }
 
-/* Modals & Drawers */
-.overlay {
+/* Centered Popup Modals (responsive down to 820x620) */
+.overlay,
+.modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(15, 12, 10, 0.45);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 12, 10, 0.5);
+  backdrop-filter: blur(5px);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 900;
-  padding: 20px;
+  z-index: 950;
+  padding: 18px;
 }
-.modal {
-  width: min(640px, 100%);
-  max-height: 90vh;
-  overflow-y: auto;
+
+.modal,
+.modal-window {
+  width: min(680px, 100%);
+  max-height: min(88vh, calc(100vh - 36px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--bg-surface);
   border-radius: var(--radius-lg);
   padding: 22px;
+  border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-elevated);
 }
+
+.modal-window {
+  padding: 0;
+}
+
+.modal-sm { width: min(460px, 100%); }
+.modal-md { width: min(620px, 100%); }
+.modal-lg { width: min(760px, 100%); }
+.modal-xl { width: min(920px, 100%); }
+
+.modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.modal-body {
+  padding: 18px 22px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 22px 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface-alt);
+  flex-shrink: 0;
+}
+
+/* Horizontal Scrollable Header Sub-Tab / Filter Bar */
+.header-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px;
+  margin-bottom: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  overflow-x: auto;
+  flex-wrap: nowrap;
+}
+
+.header-filter-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 2px 0;
+}
+
+.filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.filter-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.filter-pill.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.filter-pill-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-alt);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-pill.active .filter-pill-count {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* Visual roadmap.sh-style Builder Canvas */
+.roadmap-canvas-viewport {
+  position: relative;
+  width: 100%;
+  height: 540px;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-alt);
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 22px 22px;
+  user-select: none;
+}
+
+.roadmap-canvas-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2400px;
+  height: 2200px;
+  transform-origin: 0 0;
+}
+
+.roadmap-node-card {
+  position: absolute;
+  width: 214px;
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 2px solid var(--border-strong);
+  box-shadow: var(--shadow-card);
+  cursor: grab;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.roadmap-node-card:active { cursor: grabbing; }
+.roadmap-node-card.completed { border-color: var(--success); background: var(--success-soft); }
+.roadmap-node-card.in-progress { border-color: var(--accent); }
+.roadmap-node-card.optional { border-style: dashed; }
+.roadmap-node-card.connect-source { border-color: var(--warning); box-shadow: 0 0 0 3px var(--warning-soft); }
+
+/* Keep legacy drawer classes mapped safely to centered feel if referenced */
 .drawer-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(15, 12, 10, 0.35);
+  background: rgba(15, 12, 10, 0.5);
+  backdrop-filter: blur(5px);
   display: flex;
-  justify-content: flex-end;
-  z-index: 920;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  z-index: 950;
 }
 .drawer {
-  width: min(500px, 100vw);
-  height: 100vh;
+  width: min(720px, 100%);
+  max-height: min(88vh, calc(100vh - 36px));
   overflow-y: auto;
   background: var(--bg-surface);
   padding: 22px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-elevated);
-  border-left: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Password input wrapper with eye toggle */
+.input-with-action {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.input-with-action .input {
+  padding-right: 40px;
+}
+.input-action-btn {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+}
+.input-action-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+/* Evidence attachment chip */
+.evidence-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Responsive compact tweaks inside 820x620 */
+@media (max-width: 860px) {
+  .modal-header { padding: 14px 16px 10px; }
+  .modal-body { padding: 14px 16px; }
+  .modal-footer { padding: 10px 16px 12px; }
+  .roadmap-canvas-viewport { height: 420px; }
 }
 
 /* Gantt hatched blocked bar */

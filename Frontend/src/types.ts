@@ -16,6 +16,7 @@ export type RouteId =
   | 'roadmap'
   | 'analytics'
   | 'ai'
+  | 'dropdowns'
   | 'settings'
   | 'plugins'
   | 'guide';
@@ -179,8 +180,39 @@ export interface DropdownOption {
   color_token: string;
   sort_order: number;
   is_active: boolean;
+  is_disabled?: boolean;
   is_preset: boolean;
   usage_count: number;
+}
+
+export interface EvidenceFileMeta {
+  id: string;
+  uri: string;
+  stored_filename: string;
+  display_name: string;
+  extension: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256_hex: string;
+  created_at: string;
+}
+
+export interface EvidencePreviewResult {
+  meta: EvidenceFileMeta;
+  preview_kind: 'text' | 'image' | 'document';
+  text_content?: string;
+  data_url?: string;
+  can_open_external: boolean;
+}
+
+export interface StorageLinkStatus {
+  stored_file_count: number;
+  total_bytes: number;
+  linked_skills: number;
+  linked_learning: number;
+  linked_rubrics: number;
+  total_links: number;
+  missing_file_ids: string[];
 }
 
 export interface RoadmapNode {
@@ -189,14 +221,20 @@ export interface RoadmapNode {
   description: string;
   required: boolean;
   completed: boolean;
+  level?: 'foundation' | 'core' | 'advanced' | 'optional' | string;
+  status?: 'not_started' | 'in_progress' | 'completed' | string;
   skill_id: string | null;
+  task_id?: string | null;
   estimated_minutes: number;
   layer: number;
+  x?: number | null;
+  y?: number | null;
 }
 
 export interface RoadmapEdge {
   from: string;
   to: string;
+  kind?: 'prerequisite' | 'branch' | string;
 }
 
 export interface SideQuest {
@@ -235,6 +273,8 @@ export interface RubricEvaluation {
   pack_id: string;
   achieved_level: number;
   achieved_level_name: string;
+  progress_pct?: number;
+  manual_levels?: number[];
   total_sessions: number;
   total_minutes: number;
   total_projects: number;
@@ -246,6 +286,10 @@ export interface RubricEvaluation {
     level: number;
     name: string;
     satisfied: boolean;
+    auto_satisfied?: boolean;
+    manual_completed?: boolean;
+    evidence_link?: string;
+    notes?: string;
     counted_toward_contiguous: boolean;
     offline_exercise: string;
     checks: Array<{
@@ -397,9 +441,17 @@ export const ROUTE_LABELS: Record<RouteId, { label: string; group: string }> = {
   diary: { label: 'Diary', group: 'Reflect' },
   analytics: { label: 'Analytics & Reviews', group: 'Intelligence' },
   ai: { label: 'AI Agent', group: 'Intelligence' },
+  dropdowns: { label: 'Dropdowns', group: 'System' },
   plugins: { label: 'Plugins', group: 'System' },
   settings: { label: 'Settings', group: 'System' },
   guide: { label: 'Guide', group: 'System' },
+};
+
+export const formatBytes = (bytes: number): string => {
+  const safe = Math.max(0, bytes);
+  if (safe < 1024) return `${safe} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
+  return `${(safe / (1024 * 1024)).toFixed(2)} MB`;
 };
 
 export const formatMinutes = (mins: number): string => {

@@ -14,22 +14,42 @@ pub struct RoadmapNode {
     pub required: bool,
     #[serde(default)]
     pub completed: bool,
+    #[serde(default = "default_node_level")]
+    pub level: String,
+    #[serde(default)]
+    pub status: String,
     #[serde(default)]
     pub skill_id: Option<String>,
+    #[serde(default)]
+    pub task_id: Option<String>,
     #[serde(default)]
     pub estimated_minutes: i64,
     #[serde(default)]
     pub layer: usize,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
 }
 
 fn default_true() -> bool {
     true
 }
 
+fn default_node_level() -> String {
+    "core".to_string()
+}
+
+fn default_edge_kind() -> String {
+    "prerequisite".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoadmapEdge {
     pub from: String,
     pub to: String,
+    #[serde(default = "default_edge_kind")]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,9 +321,22 @@ pub fn import_roadmap_markdown(raw_md: &str) -> AppResult<(String, Vec<RoadmapNo
                 description: String::new(),
                 required: !node_title.to_ascii_lowercase().contains("(optional)"),
                 completed,
+                level: if node_title.to_ascii_lowercase().contains("(optional)") {
+                    "optional".to_string()
+                } else {
+                    "core".to_string()
+                },
+                status: if completed {
+                    "completed".to_string()
+                } else {
+                    "not_started".to_string()
+                },
                 skill_id: None,
+                task_id: None,
                 estimated_minutes: 120,
                 layer: 0,
+                x: None,
+                y: None,
             };
 
             if let Some(dep_title) = dep_ref {
@@ -314,12 +347,14 @@ pub fn import_roadmap_markdown(raw_md: &str) -> AppResult<(String, Vec<RoadmapNo
                     edges.push(RoadmapEdge {
                         from: found.id.clone(),
                         to: id.clone(),
+                        kind: "prerequisite".to_string(),
                     });
                 }
             } else if let Some(prev) = &prev_id {
                 edges.push(RoadmapEdge {
                     from: prev.clone(),
                     to: id.clone(),
+                    kind: "prerequisite".to_string(),
                 });
             }
             prev_id = Some(id);
@@ -387,10 +422,65 @@ pub fn fork_nodes(nodes: &[RoadmapNode], mode: ForkMode) -> Vec<RoadmapNode> {
         .map(|n| {
             let mut copy = n.clone();
             copy.completed = false;
+            copy.status = "not_started".to_string();
             if mode == ForkMode::BlankSkillMappings {
                 copy.skill_id = None;
+                copy.task_id = None;
             }
             copy
         })
         .collect()
+}
+
+/// Exports a roadmap as safe Markdown checklist format with `<-` prerequisites.
+pub fn export_roadmap_markdown(
+    title: &str,
+    _description: &str,
+    nodes: &[RoadmapNode],
+    edges: &[RoadmapEdge],
+) -> String {
+    let mut lines = vec![format!("# {title}")];
+    let title_by_id: BTreeMap<&str, &str> = nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.title.as_str()))
+        .collect();
+    for n in nodes {
+        let box_mark = if n.completed { "x" } else { " " };
+        let opt = if !n.required && !n.title.to_ascii_lowercase().contains("(optional)") {
+            " (optional)"
+        } else {
+            ""
+        };
+        let pred = edges
+            .iter()
+            .find(|e| e.to == n.id)
+            .and_then(|e| title_by_id.get(e.from.as_str()).copied());
+        if let Some(p) = pred {
+            lines.push(format!("- [{box_mark}] {}{opt} <- {p}", n.title));
+        } else {
+            lines.push(format!("- [{box_mark}] {}{opt}", n.title));
+        }
+    }
+    lines.join("\n")
+}
+
+/// Exports a roadmap as portable JSON DAG compatible with `import_roadmap_json`.
+pub fn export_roadmap_json(
+    title: &str,
+    description: &str,
+    nodes: &[RoadmapNode],
+    edges: &[RoadmapEdge],
+    side_quests: &[SideQuest],
+) -> AppResult<String> {
+    serde_json::to_string_pretty(&serde_json::json!({
+        "title": title,
+        "description": description,
+        "nodes": nodes,
+        "edges": edges,
+        "side_quests": side_quests
+    }))
+    .map_err(|e| {
+        AppError::new(ErrorCode::InternalError, "Failed to serialize roadmap JSON.")
+            .with_internal(e.to_string())
+    })
 }

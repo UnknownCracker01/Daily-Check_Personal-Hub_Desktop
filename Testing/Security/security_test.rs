@@ -427,3 +427,131 @@ async fn ipc_origin_subframe_and_unknown_op_blocked() {
         .await;
     assert_eq!(bad_frame.error.unwrap().code, ErrorCode::InvalidOrigin);
 }
+
+#[tokio::test]
+async fn storage_evidence_validation_uuid_naming_permissions_tamper_and_zip_slip_guard() {
+    use daily_check_security::validators::evidence::{
+        validate_evidence_extension_and_magic, validate_evidence_ref, validate_zip_entry_rel_path,
+        MAX_EVIDENCE_FILE_BYTES,
+    };
+    use daily_check_storage::{
+        attach_bytes, export_storage_zip_bytes, import_storage_zip_bytes, preview_evidence_file,
+        storage_files_dir, zip_archive::{read_zip_verified, write_zip_store, ZipEntry},
+    };
+
+    // Validator allowlist & magic bytes
+    assert!(validate_evidence_extension_and_magic("exe", b"MZ\x90\x00").is_err());
+    assert!(validate_evidence_extension_and_magic("pdf", b"not-a-pdf").is_err());
+    assert_eq!(validate_evidence_extension_and_magic("pdf", b"%PDF-1.7\n").unwrap(), "application/pdf");
+    assert!(validate_evidence_ref("evidence_link", "storage://../../etc/passwd").is_err());
+    assert!(validate_evidence_ref("evidence_link", "https://example.org/doc").is_ok());
+
+    // Size cap > 25 MiB refused
+    let big = vec![b'a'; (MAX_EVIDENCE_FILE_BYTES as usize) + 1];
+    assert_eq!(
+        validate_evidence_extension_and_magic("txt", &big).unwrap_err().code,
+        ErrorCode::FileTooLarge
+    );
+
+    // Zip-Slip traversal refused
+    assert!(validate_zip_entry_rel_path("../../evil.pdf").is_err());
+    assert!(validate_zip_entry_rel_path("/etc/passwd").is_err());
+    assert!(validate_zip_entry_rel_path("files/not-a-uuid.pdf").is_err());
+
+    // Real encrypted workspace + attach + UUID naming + 0700/0600 + SHA-256 tamper detection + ZIP round-trip
+    let dir = TempDir::new().unwrap();
+    let ctrl = MasterController::new(AppState::with_test_overrides(
+        dir.path().to_path_buf(),
+        KdfParams::test_fast(),
+        Arc::new(MockKeyringBackend::new()),
+    ));
+    let created = ctrl
+        .handle_request(IpcRequest {
+            id: "c-st".into(),
+            op: "vault.create".into(),
+            payload: json!({
+                "workspace_name": "StorageLab",
+                "owner_name": "Alice",
+                "passphrase": "strong-storage-test-passphrase",
+                "starter_preset": "CollegeStudent"
+            }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(created.ok);
+
+    let (meta, zip_bytes) = {
+        let state = ctrl.state.lock().await;
+        let conn = state.db.as_ref().unwrap().conn();
+        let m = attach_bytes(
+            conn,
+            dir.path(),
+            "../../../spoofed name/certificate.pdf",
+            b"%PDF-1.7\n%demo certificate\n%%EOF",
+        )
+        .unwrap();
+        assert!(!m.stored_filename.contains("certificate"));
+        assert!(m.stored_filename.ends_with(".pdf"));
+        assert!(m.uri.starts_with("storage://"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fdir = storage_files_dir(dir.path()).unwrap();
+            let dmode = fs::metadata(&fdir).unwrap().permissions().mode() & 0o777;
+            let fmode = fs::metadata(fdir.join(&m.stored_filename)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dmode, 0o700);
+            assert_eq!(fmode, 0o600);
+        }
+
+        let prev = preview_evidence_file(conn, dir.path(), &m.id).unwrap();
+        assert_eq!(prev.preview_kind, "document");
+
+        let (zb, _man) = export_storage_zip_bytes(conn, dir.path()).unwrap();
+        (m, zb)
+    };
+
+    // Symlink in attach_local_file is refused
+    #[cfg(unix)]
+    {
+        let real = dir.path().join("real.txt");
+        let sym = dir.path().join("sym.txt");
+        fs::write(&real, b"hello world").unwrap();
+        std::os::unix::fs::symlink(&real, &sym).unwrap();
+        let state = ctrl.state.lock().await;
+        let conn = state.db.as_ref().unwrap().conn();
+        let err = daily_check_storage::attach_local_file(conn, dir.path(), &sym).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SymlinkRefused);
+    }
+
+    // Tampering stored file triggers SHA-256 StorageIntegrityFailed
+    let stored_path = storage_files_dir(dir.path()).unwrap().join(&meta.stored_filename);
+    fs::write(&stored_path, b"%PDF-1.7\nTAMPERED").unwrap();
+    {
+        let state = ctrl.state.lock().await;
+        let conn = state.db.as_ref().unwrap().conn();
+        assert_eq!(
+            preview_evidence_file(conn, dir.path(), &meta.id).unwrap_err().code,
+            ErrorCode::StorageIntegrityFailed
+        );
+    }
+
+    // Re-importing clean Storage ZIP restores the verified file cleanly
+    {
+        let mut state = ctrl.state.lock().await;
+        let conn = state.db.as_mut().unwrap().conn_mut();
+        let res = import_storage_zip_bytes(conn, dir.path(), &zip_bytes).unwrap();
+        assert_eq!(res.imported_files, 1);
+        assert!(preview_evidence_file(conn, dir.path(), &meta.id).is_ok());
+    }
+
+    // Verify ZIP writer refuses traversal & reader catches CRC tamper
+    assert!(write_zip_store(&[ZipEntry { name: "../escape.txt".into(), data: b"x".to_vec() }]).is_err());
+    let mut bad_zip = zip_bytes.clone();
+    if let Some(pos) = bad_zip.windows(4).position(|w| w == b"demo") {
+        bad_zip[pos] ^= 0xFF;
+    }
+    assert_eq!(read_zip_verified(&bad_zip).unwrap_err().code, ErrorCode::StorageIntegrityFailed);
+}

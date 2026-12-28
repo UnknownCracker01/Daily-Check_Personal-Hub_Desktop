@@ -183,6 +183,7 @@ pub fn build_preview(parsed: &Value) -> AppResult<MigrationPreview> {
         .map(|(name, _)| *name)
         .chain(std::iter::once("settings"))
         .chain(std::iter::once("daily_logs"))
+        .chain(std::iter::once("evidence_files"))
         .collect();
     for k in data.keys() {
         if !known_collections.contains(k.as_str()) {
@@ -265,7 +266,7 @@ pub fn migrate_backup_json(
     let known_set: BTreeSet<&str> = expected_v3_columns()
         .iter()
         .map(|(n, _)| *n)
-        .chain(["settings", "daily_logs"])
+        .chain(["settings", "daily_logs", "evidence_files"])
         .collect();
 
     if preserve_dropped_notes {
@@ -409,6 +410,11 @@ pub fn migrate_backup_json(
         }
 
         out_data.insert(collection.to_string(), Value::Array(migrated_rows));
+    }
+
+    // Preserve optional evidence_files metadata array when present in source backups
+    if let Some(ev) = src_data.get("evidence_files").and_then(|v| v.as_array()) {
+        out_data.insert("evidence_files".to_string(), Value::Array(ev.clone()));
     }
 
     let mut migrated = Map::new();

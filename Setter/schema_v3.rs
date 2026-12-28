@@ -48,7 +48,8 @@ pub fn backup_schema_v3() -> Value {
                     "monthly_plans": { "type": "array", "items": { "type": "object" } },
                     "roadmaps": { "type": "array", "items": { "type": "object" } },
                     "rubric_evaluations": { "type": "array", "items": { "type": "object" } },
-                    "periodic_reviews": { "type": "array", "items": { "type": "object" } }
+                    "periodic_reviews": { "type": "array", "items": { "type": "object" } },
+                    "evidence_files": { "type": "array", "items": { "type": "object" } }
                 }
             }
         }

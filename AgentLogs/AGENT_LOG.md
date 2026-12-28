@@ -57,3 +57,61 @@ Append-only dated log of engineering decisions, architecture notes, phase comple
     - `npm run test:rust` (Cargo: **14/14 integration tests passed** across `Compatibility` [3], `Features` [4], `Integration` [1], `Security` [6])
     - `npm run verify:hygiene` (**PASSED**)
 - **Stop Point Respected**: Stopped cleanly BEFORE `git push`, GitHub Actions workflow activation, or GitHub Release publishing.
+
+## 2026-12-28 — Startup Origin Handshake Fix & `npm start` Scripts
+- **Root Cause**: In `Wrap/src/main.ts`, `ipcMain.handle('hub:ipc-invoke', ...)` extracted the renderer frame origin with `new URL(senderFrame?.url ?? '').origin`. Because `app:` is a custom non-special scheme in Node's WHATWG `URL` parser, `new URL('app://hub/index.html').origin` evaluates to `'null'` instead of `'app://hub'`. `FramedIpcBridge.invoke()` rejected every IPC request (including the initial `vault.status` handshake) with `INVALID_ORIGIN`, leaving the renderer stuck on `"Starting encrypted workspace engine…"`.
+- **Fixes Applied**:
+  - Added `extractOrigin()` in `Wrap/src/ipcBridge.ts` to derive canonical `scheme://host` origins for custom schemes (rejecting userinfo/empty/malformed URLs) and tightened `FramedIpcBridge.invoke()` to reject `meta.origin !== undefined && meta.origin !== TRUSTED_APP_ORIGIN` (blocking empty origins too).
+  - Updated `Wrap/src/main.ts` to use `extractOrigin(senderFrame?.url ?? '')` and pass the workspace `Desktop/` root as `cwd` to `FramedIpcBridge` when present so `daily-check-backend` resolves externalized `Custom/`/`Dropdowns/`/`Settings/` cleanly regardless of launch directory.
+  - Added `"start": "electron ."` to `Wrap/package.json` and `"start": "npm --workspace Wrap run start"` to root `package.json`.
+  - Added `extractOrigin` and empty-origin regression assertions in `Testing/Security/wrap_security.test.ts`.
+- **Verification**: Rebuilt `Wrap` (`npm run build:wrap`), ran `npm --workspace Wrap run typecheck`, `npm run test:ui` (4/4 files, 13/13 tests passed), `npm run verify:hygiene` (PASSED), and verified live Electron startup loads `app://hub/index.html`, succeeds on `vault.status` (`ok: true`), and renders `VaultGate`.
+
+## 2026-12-28 — Legacy v2 Backup Conversion to Desktop v3 Schema
+- **Output**: Saved converted backup strictly to `Docs/Dev/personal-hub-backup-desktop-v3.json` (79,004 bytes). Original v2 upload left untouched.
+- **Record Counts**: `settings` (8), `dropdown_options` (124), `skills` (8, `SKL-001`–`SKL-008`), `tasks` (21), `learning_history` (8, `LOG-001`–`LOG-008`), `diary_entries` (11 from `daily_logs`), `calendar_events` (19), `weekly_plans` (2 from `weekly_planner`), and empty `monthly_plans`, `roadmaps`, `rubric_evaluations`, `periodic_reviews`.
+- **Key Renames & Conversions** (also recorded in `_migration_notes` inside the JSON):
+  - Root: `schemaVersion` -> `schema_version` (`3`), `exportedAt` -> `exported_at`, added `app_version: "1.0.0"`.
+  - `settings`: array -> object; normalized `weekStart` (`"1"` -> `"monday"`), `workingHoursPerDay` (`"16"` -> `16`), `defaultCalendarView` (`"month"` -> `"monthly"`), `defaultTaskView` (`"card"` -> `"cards"`).
+  - `dropdown_options`: `color` -> `color_token` (`"info"` -> `"accent"`, `"neutral"` -> `"muted"`, `""` -> `"accent"`), `is_disabled` -> `is_active` (inverted), added `is_preset: 0`; dropped legacy `is_default`, `created_at`, `updated_at`.
+  - `skills`: `total_hours` -> `total_minutes` (×60), `progress` -> `progress_pct`, `sub_skills` -> `sub_skills_json`, string `current_level`/`target_level` -> integer `0..5`, `confidence` (`"Moderate"`) -> `3`.
+  - `tasks`: `estimated_hours`/`actual_hours` -> `estimated_minutes`/`actual_minutes` (×60), `progress` -> `progress_pct`, `depends_on` -> `depends_on_json`, `dependency_status` normalized (`ready`/`blocked`), empty `skill_id`/`start_date`/`due_date` -> `null` (FK-safe); preserved `completed_date` inside `notes` where present.
+  - `learning_history`: `hours_spent` -> `minutes_spent` (×60), empty `task_id` -> `null` (FK-safe).
+  - `daily_logs` -> `diary_entries`: `date` -> `entry_date`, `focus` -> `headline`, `summary` + `reflections` -> `narrative`, `events` -> `events_text`, `learned` -> `key_takeaways`, `tomorrow` -> `tomorrow_letter`; defaulted `mood: "Calm"`, `daily_intention: ""`, `gratitude: ""`, IDs `DRY-YYYY-MM-DD`.
+  - `calendar_events`: `date` -> `event_date`, added `start_time`/`end_time`, `updated_at = created_at`; preserved legacy `status`/`priority`/`task_id` metadata inside `notes` (including legacy missing task ref `TSK-008` on event `f2087b99-527f-4d5c-9959-5c9ce568cb5d`).
+  - `weekly_planner` -> `weekly_plans`: `week_key` -> ISO Monday `week_start_date` (`2026-W46` -> `2026-11-09`, `2026-W49` -> `2026-11-30`), `weekly_priorities` -> `priorities_json`; preserved `days_json` items in `notes`.
+- **Verification**:
+  - `daily-check-backend` framed IPC `vault.inspect_backup` (real `Setter/` validator + strict JSON parser): `ok: true`, `direction: "same_version"`, `requires_confirmation: false`, `collection_diffs: []`, `"Backup matches active schema v3. Ready to restore."`.
+  - In-memory SQLite validation against exact `Database/migrations.rs` `SCHEMA_V3_SQL` with `PRAGMA foreign_keys = ON`: 193 rows + 8 settings inserted cleanly, `0` FK errors, `integrity_check: ok`, and all `tasks.depends_on_json` references resolved.
+
+## 2026-12-29 — Comprehensive UX, Functional, Storage & Security Upgrade Pass (All 15 Items)
+- **A. Auth, Sidebar & Navigation**:
+  - `VaultGate.tsx`: Added `Confirm Passphrase` field on Create Workspace (and Recover) with live match validation, `Eye`/`EyeOff` mask toggles, inline `role="alert"` error messages, and disabled submit until matched and ≥12 chars.
+  - `layout.css` + `tokens.css` + `App.tsx`: Fixed collapsed sidebar to cleanly collapse to a centered **68px icon-only rail** (`overflow-x: hidden`, text/group labels hidden at all viewports when collapsed, hairline dividers, floating `rail-tooltip` on hover/focus).
+  - `Primitives.tsx`: Added reusable `<HeaderFilterBar />` horizontal scrollable sub-tab/filter pill bar and `<ModalDialog />` centered popup modal (overlay scrim, `Esc` close, Tab focus trap, focus restoration, responsive down to `820×620`).
+  - Converted Task, Skill, Learning History, Dropdown, Event, Review, Roadmap Node/Meta/Fork/Quest, Backup, Diagnostics, and Plugin dialogs to centered `<ModalDialog />` windows.
+- **B. Dropdowns & Complete Default Presets**:
+  - Expanded all 3 external presets (`Dropdowns/OfficeWorker/preset.json`, `SchoolStudent/preset.json`, `CollegeStudent/preset.json`) across 13 categories including newly added `skill_status` and `event_category` (ensuring `CollegeStudent` `skill_category` has `"Programming"` cleanly).
+  - Added `ensure_missing_preset_options()` in `Database/seeders.rs` to seed missing preset categories on unlock/recover without clobbering existing user edits.
+  - Fixed `"local database error occurred"` duplicate `"Programming"` bug via pre-insert case-insensitive conflict check returning friendly `ErrorCode::Conflict` (including disabled-option hint).
+  - Replaced `window.prompt()` with inline label + color editing via `dropdowns.rename` returning updated row; added `dropdowns.delete` enforcing **Preset delete refusal (`ForbiddenOperation`)** and custom-only deletion with usage check + safe reassignment. Added dedicated `Dropdowns` screen (`DropdownsScreen`).
+- **C. Local Evidence Storage + Paired JSON/ZIP Backups**:
+  - Created `Storage/` workspace crate (`Storage/Cargo.toml`, `Storage/lib.rs`, `Storage/zip_archive.rs`) registered in `Cargo.toml`, `WRAP_MANIFEST.md`, `Wrap/electron-builder.yml`, and `scripts/verify-hygiene.mjs`.
+  - Added `Security/Validators/evidence.rs` (25 MiB per-file cap, 500 MiB / 2,000-entry archive caps, allowlisted extension + magic-byte checks for `pdf`, `doc`, `docx`, `png`, `jpg`, `jpeg`, `webp`, `txt`, `md`, canonical `storage://<uuid>` validation, Zip-Slip refusal) and `ErrorHandling` codes (`FileTooLarge`, `UnsupportedFileType`, `StorageIntegrityFailed`).
+  - Added `evidence_files` table in `Database/migrations.rs` (optional in `Setter/schema_v3.rs` so existing v3 backups remain zero-diff compatible) and full `0700`/`0600` UUID file storage, symlink refusal, SHA-256 tamper verification, preview, and reference-safe deletion.
+  - Implemented pure safe-Rust PKZIP v2.0 writer (Store) and hardened reader (Store + RFC 1951 Deflate inflate with zip-bomb budget, UNIX symlink rejection, Zip-Slip guard, CRC-32 verification).
+  - Removed all raw JSON/Markdown/hex paste textareas across `VaultGate`, `App` backup modal, `SettingsScreen`, `RoadmapScreen`, and `PluginsScreen`; replaced with native Electron Main OS file dialogs (`Wrap/src/main.ts` + `preload.ts`, keeping opaque file tokens in Main RAM and zero raw `fs` APIs in Renderer) and `<PairedBackupNotice />` reminding users to export/import BOTH Database `.json` AND Storage `.zip` together under `Write-Freeze`.
+- **D. Rubric, Full Inline CRUD & Visual `roadmap.sh`-Style Builder**:
+  - `Rubric/lib.rs` + `RubricScreen.tsx`: Fixed skill selector dropdown (`useMemo` + synced `initialSkillId` + horizontal skill pills), counted `storage://` local files in evidence links, added manual prior-knowledge level check-offs & interactive progress bar persisted via `rubric.update_progress`, while rejecting any payload attempting to tamper with read-only rubric criteria (`ForbiddenFieldModified`).
+  - Full inline CRUD (`Add` / `Edit` / `Delete` with Lucide icons) audited across all views (`skills.delete`, `diary.delete`, `planners.weekly.delete`, `planners.monthly.delete`, `roadmaps.update`, `roadmaps.delete`, `roadmaps.export`, `analytics.reviews.delete`, `plugins.delete`, `dropdowns.delete`).
+  - `Roadmap/` + `RoadmapScreen.tsx`: Built interactive `roadmap.sh`-style pan/zoom/fit-to-view DAG canvas with draggable positioned nodes (`x`/`y`), cubic-Bezier SVG edges, Add/Edit/Delete nodes modal (level, required/optional, status, linked skill/task), visual Connect Edge mode with cycle prevention warning, `+ Branch / Fork`, Auto-Layout, Undo/Save, Side Quests CRUD, and native JSON/MD file Import/Export.
+- **E. 3-Month Internship Showcase Data**:
+  - Created `Docs/Dev/showcase-3month-internship-demo.json` (never hardcoded in app source): 87 dropdown options, 8 skills, 42 tasks (5 Core + 15 Child Daily + 22 Independent Daily), 69 learning history logs (daily coverage Dec 16–29), 45 diary entries (16-day streak), 24 calendar events, 13 weekly plans, 4 monthly plans, 2 visual roadmaps, 3 rubric evaluations, and 3 frozen monthly reviews.
+- **Verification**:
+  - `npm run test:rust`: **19/19 integration tests passed** (`Compatibility` [4], `Features` [7], `Integration` [1], `Security` [7])
+  - `npm run build:rust`: Release binaries compiled and synced to `Wrap/bin/`
+  - `npm run typecheck`: `Frontend` & `Wrap` strict TypeScript passed
+  - `npm run build`: Vite production build (`sourcemap: false`) + Wrap `tsc` passed
+  - `npm run test:ui`: **4/4 files, 17/17 tests passed**
+  - `npm run verify:hygiene`: **PASSED**
+- **Stop Point**: Committed locally on `main`; NOT pushed and no GitHub Actions run.

@@ -9,7 +9,8 @@ use daily_check_database::{db_err, today_civil_date};
 use daily_check_error::AppResult;
 use daily_check_roadmap::{analyze_roadmap, RoadmapAnalysis, RoadmapEdge, RoadmapNode, SideQuest};
 use daily_check_rubric::{
-    built_in_rubric_packs, evaluate_skill_rubric, LearningEvidenceRecord, RubricEvaluationResult,
+    built_in_rubric_packs, evaluate_skill_rubric_with_overrides, LearningEvidenceRecord,
+    ManualLevelOverride, RubricEvaluationResult,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -248,7 +249,16 @@ pub fn evaluate_skill_rubric_view(conn: &Connection, skill_id: &str) -> AppResul
             outcome: l.outcome,
         })
         .collect();
-    Ok(evaluate_skill_rubric(pack, &recs))
+    let saved_overrides: Vec<ManualLevelOverride> = conn
+        .query_row(
+            "SELECT level_statuses_json FROM rubric_evaluations WHERE skill_id = ?1 AND pack_id = ?2 ORDER BY evaluated_at DESC LIMIT 1",
+            rusqlite::params![skill_id, pack.id],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<ManualLevelOverride>>(&raw).ok())
+        .unwrap_or_default();
+    Ok(evaluate_skill_rubric_with_overrides(pack, &recs, &saved_overrides))
 }
 
 pub fn global_search(conn: &Connection, query: &str) -> AppResult<Vec<SearchHit>> {

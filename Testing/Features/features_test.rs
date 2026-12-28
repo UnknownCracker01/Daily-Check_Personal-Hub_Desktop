@@ -430,3 +430,218 @@ async fn ai_read_and_modify_diff_approval_and_undo_preserving_usage() {
     assert_eq!(usage["total_input_tokens"].as_i64(), Some(320));
     let _ = ProviderHttpResponse { status: 200, body_json: json!({}) };
 }
+
+#[tokio::test]
+async fn dropdowns_duplicate_friendly_error_rename_preset_protection_and_custom_delete() {
+    let (_dir, ctrl, tok) = setup_unlocked_controller().await;
+
+    // Adding "Programming" (already a CollegeStudent default preset) returns friendly Conflict, NOT DatabaseError!
+    let dup = ctrl
+        .handle_request(IpcRequest {
+            id: "dup-prog".into(),
+            op: "dropdowns.add".into(),
+            payload: json!({
+                "category": "skill_category",
+                "value": "Programming",
+                "label": "Programming",
+                "color_token": "accent"
+            }),
+            session_token: Some(tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(!dup.ok);
+    let dup_err = dup.error.unwrap();
+    assert_eq!(dup_err.code, daily_check_error::ErrorCode::Conflict);
+    assert!(dup_err.message.to_lowercase().contains("already exists"));
+
+    // Case-insensitive duplicate also rejected cleanly
+    let dup_ci = ctrl
+        .handle_request(IpcRequest {
+            id: "dup-ci".into(),
+            op: "dropdowns.add".into(),
+            payload: json!({
+                "category": "skill_category",
+                "value": "programming",
+                "label": "programming",
+                "color_token": "accent"
+            }),
+            session_token: Some(tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(!dup_ci.ok);
+    assert_eq!(dup_ci.error.unwrap().code, daily_check_error::ErrorCode::Conflict);
+
+    // Preset option CANNOT be permanently deleted — only renamed or disabled
+    let list = call_ok(&ctrl, &tok, "dropdowns.list", json!({ "category": "skill_category" })).await;
+    let prog = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["value"] == "Programming")
+        .unwrap();
+    assert!(prog["is_preset"].as_bool().unwrap());
+    let prog_id = prog["id"].as_str().unwrap();
+
+    let del_preset = ctrl
+        .handle_request(IpcRequest {
+            id: "del-preset".into(),
+            op: "dropdowns.delete".into(),
+            payload: json!({ "id": prog_id }),
+            session_token: Some(tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(!del_preset.ok);
+    assert_eq!(del_preset.error.unwrap().code, daily_check_error::ErrorCode::ForbiddenOperation);
+
+    // Rename persists cleanly in SQLite and returns updated row
+    let renamed = call_ok(
+        &ctrl,
+        &tok,
+        "dropdowns.rename",
+        json!({ "id": prog_id, "label": "Software Programming", "color_token": "chart-1" }),
+    )
+    .await;
+    assert_eq!(renamed["label"].as_str(), Some("Software Programming"));
+    assert_eq!(renamed["color_token"].as_str(), Some("chart-1"));
+
+    // Custom option can be added, used, protected from un-reassigned delete, then safely reassigned & deleted
+    let custom = call_ok(
+        &ctrl,
+        &tok,
+        "dropdowns.add",
+        json!({ "category": "skill_category", "value": "Quantum Lab", "label": "Quantum Lab", "color_token": "chart-3" }),
+    )
+    .await;
+    let custom_id = custom["id"].as_str().unwrap();
+    assert!(!custom["is_preset"].as_bool().unwrap());
+
+    call_ok(&ctrl, &tok, "skills.create", json!({ "skill_name": "Qubit Sim", "category": "Quantum Lab" })).await;
+
+    let del_in_use = ctrl
+        .handle_request(IpcRequest {
+            id: "del-used".into(),
+            op: "dropdowns.delete".into(),
+            payload: json!({ "id": custom_id }),
+            session_token: Some(tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(!del_in_use.ok);
+    assert_eq!(del_in_use.error.unwrap().code, daily_check_error::ErrorCode::Conflict);
+
+    let del_ok = call_ok(
+        &ctrl,
+        &tok,
+        "dropdowns.delete",
+        json!({ "id": custom_id, "reassign_to": "Programming" }),
+    )
+    .await;
+    assert_eq!(del_ok["reassigned_records"].as_i64(), Some(1));
+    let skills = call_ok(&ctrl, &tok, "skills.list", json!({})).await;
+    assert_eq!(skills[0]["category"].as_str(), Some("Programming"));
+}
+
+#[tokio::test]
+async fn rubric_manual_progress_override_and_protected_criteria_rules() {
+    let (_dir, ctrl, tok) = setup_unlocked_controller().await;
+    let sk = call_ok(&ctrl, &tok, "skills.create", json!({ "skill_name": "Linux" })).await;
+    let sid = sk["id"].as_str().unwrap();
+
+    // Tampering with underlying rubric rules MUST be rejected
+    let tamper = ctrl
+        .handle_request(IpcRequest {
+            id: "tamper-rubric".into(),
+            op: "rubric.update_progress".into(),
+            payload: json!({ "skill_id": sid, "min_sessions": 0, "overrides": [] }),
+            session_token: Some(tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(!tamper.ok);
+    assert_eq!(tamper.error.unwrap().code, daily_check_error::ErrorCode::ForbiddenFieldModified);
+
+    // Marking Level 1 complete manually updates achieved_level & progress_pct without altering pack rules
+    let updated = call_ok(
+        &ctrl,
+        &tok,
+        "rubric.update_progress",
+        json!({
+            "skill_id": sid,
+            "sync_skill_level": true,
+            "overrides": [{
+                "level": 1,
+                "manual_completed": true,
+                "evidence_link": "https://example.org/certs/linux-intro",
+                "notes": "Prior coursework"
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(updated["evaluation"]["achieved_level"].as_i64(), Some(1));
+    assert_eq!(updated["evaluation"]["progress_pct"].as_i64(), Some(20));
+    assert_eq!(updated["evaluation"]["level_statuses"][0]["manual_completed"].as_bool(), Some(true));
+    // Verify underlying Level 1 read-only threshold remained min_sessions = 1
+    assert_eq!(updated["packs"][0]["levels"][0]["min_sessions"].as_i64(), Some(1));
+}
+
+#[tokio::test]
+async fn visual_roadmap_builder_crud_coordinates_export_and_cycle_rejection() {
+    let (_dir, ctrl, tok) = setup_unlocked_controller().await;
+    let created = call_ok(
+        &ctrl,
+        &tok,
+        "roadmaps.create",
+        json!({
+            "title": "Visual Builder Test",
+            "description": "Tests nodes, forks, edges, and export",
+            "nodes": [
+                { "id": "a", "title": "Foundations", "required": true, "completed": true, "level": "foundation", "x": 400, "y": 50 },
+                { "id": "b", "title": "Core Branch", "required": true, "completed": false, "level": "core", "x": 400, "y": 210 }
+            ],
+            "edges": [
+                { "from": "a", "to": "b", "kind": "prerequisite" }
+            ]
+        }),
+    )
+    .await;
+    let rid = created["id"].as_str().unwrap();
+
+    // Cycle update MUST fail cleanly with CycleDetected
+    let cyc = ctrl
+        .handle_request(IpcRequest {
+            id: "rm-cyc".into(),
+            op: "roadmaps.update".into(),
+            payload: json!({
+                "id": rid,
+                "edges": [
+                    { "from": "a", "to": "b", "kind": "prerequisite" },
+                    { "from": "b", "to": "a", "kind": "prerequisite" }
+                ]
+            }),
+            session_token: Some(tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(!cyc.ok);
+    assert_eq!(cyc.error.unwrap().code, daily_check_error::ErrorCode::CycleDetected);
+
+    // Export JSON & Markdown cleanly
+    let exp_json = call_ok(&ctrl, &tok, "roadmaps.export", json!({ "id": rid, "format": "json" })).await;
+    assert!(exp_json["content"].as_str().unwrap().contains("Core Branch"));
+    let exp_md = call_ok(&ctrl, &tok, "roadmaps.export", json!({ "id": rid, "format": "markdown" })).await;
+    assert!(exp_md["content"].as_str().unwrap().contains("<- Foundations"));
+
+    // Delete roadmap cleanly
+    call_ok(&ctrl, &tok, "roadmaps.delete", json!({ "id": rid })).await;
+    let list = call_ok(&ctrl, &tok, "roadmaps.list", json!({})).await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+}

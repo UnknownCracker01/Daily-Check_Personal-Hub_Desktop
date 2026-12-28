@@ -17,24 +17,27 @@ html, body, #root {
 
 .app-shell {
   display: grid;
-  grid-template-columns: var(--sidebar-width) 1fr;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
   transition: grid-template-columns var(--transition-fast);
 }
 
 .app-shell.sidebar-collapsed {
-  grid-template-columns: var(--sidebar-collapsed) 1fr;
+  grid-template-columns: var(--sidebar-collapsed) minmax(0, 1fr);
 }
 
 .sidebar {
   display: flex;
   flex-direction: column;
+  width: var(--sidebar-width);
   background: var(--bg-mica);
   backdrop-filter: blur(18px);
   border-right: 1px solid var(--border-subtle);
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 12px 10px;
+  transition: width var(--transition-fast), padding var(--transition-fast);
 }
 
 .sidebar-brand {
@@ -44,6 +47,7 @@ html, body, #root {
   padding: 8px 8px 14px;
   border-bottom: 1px solid var(--border-subtle);
   margin-bottom: 10px;
+  min-width: 0;
 }
 
 .sidebar-group-title {
@@ -53,6 +57,78 @@ html, body, #root {
   letter-spacing: 0.06em;
   color: var(--text-muted);
   padding: 12px 10px 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-group-divider {
+  display: none;
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 8px 10px;
+}
+
+/* Collapsed icon-only rail (~68px) — zero sliding/clipping text */
+.app-shell.sidebar-collapsed .sidebar {
+  width: var(--sidebar-collapsed);
+  padding: 12px 8px;
+  align-items: center;
+}
+
+.app-shell.sidebar-collapsed .sidebar-brand {
+  justify-content: center;
+  padding: 6px 0 12px;
+  gap: 0;
+  width: 100%;
+}
+
+.app-shell.sidebar-collapsed .brand-text,
+.app-shell.sidebar-collapsed .sidebar-group-title,
+.app-shell.sidebar-collapsed .sidebar-label {
+  display: none !important;
+}
+
+.app-shell.sidebar-collapsed .sidebar-group-divider {
+  display: block;
+}
+
+.app-shell.sidebar-collapsed .nav-item {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+  align-items: center;
+  margin: 0 auto 4px;
+  border-radius: var(--radius-sm);
+}
+
+.app-shell.sidebar-collapsed .nav-item.active {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.app-shell.sidebar-collapsed .sidebar-nav-list,
+.app-shell.sidebar-collapsed .sidebar-footer {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.rail-tooltip {
+  position: fixed;
+  z-index: 1250;
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--text-primary);
+  color: var(--bg-surface);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--shadow-elevated);
+  transform: translateY(-50%);
 }
 
 .main-column {
@@ -115,10 +191,32 @@ html, body, #root {
 
 @media (max-width: 900px) {
   .app-shell {
-    grid-template-columns: var(--sidebar-collapsed) 1fr;
+    grid-template-columns: var(--sidebar-collapsed) minmax(0, 1fr);
+  }
+  .sidebar {
+    width: var(--sidebar-collapsed);
+    padding: 12px 8px;
+    align-items: center;
+  }
+  .sidebar-brand {
+    justify-content: center;
+    padding: 6px 0 12px;
+    gap: 0;
+    width: 100%;
   }
   .sidebar-label, .sidebar-group-title, .brand-text {
-    display: none;
+    display: none !important;
+  }
+  .sidebar-group-divider {
+    display: block;
+  }
+  .nav-item {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+    margin: 0 auto 4px;
   }
   .grid-2, .grid-3 { grid-template-columns: 1fr; }
   .content-scroll { padding: 14px 14px 28px; }

@@ -6,10 +6,11 @@ import {
   GanttChart,
   LayoutGrid,
   List,
+  Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
-  X,
 } from 'lucide-react';
 import { ipcInvoke } from '../../src/ipc/client';
 import type {
@@ -19,7 +20,14 @@ import type {
   TaskRecord,
 } from '../../src/types';
 import { formatMinutes, todayIso } from '../../src/types';
-import { EmptyState, ProgressBar, SelectWithManage, StaticHint } from '../SharedUI/Primitives';
+import {
+  EmptyState,
+  HeaderFilterBar,
+  ModalDialog,
+  ProgressBar,
+  SelectWithManage,
+  StaticHint,
+} from '../SharedUI/Primitives';
 
 interface TaskFormState {
   id?: string;
@@ -44,7 +52,7 @@ interface TaskFormState {
   notes: string;
 }
 
-const emptyForm = (): TaskFormState => ({
+const emptyForm = (overrides?: Partial<TaskFormState>): TaskFormState => ({
   task_name: '',
   task_kind: 'independent_daily',
   parent_task_id: '',
@@ -64,7 +72,10 @@ const emptyForm = (): TaskFormState => ({
   depends_on_id: '',
   depends_lag_days: 0,
   notes: '',
+  ...overrides,
 });
+
+const isDoneStatus = (status: string) => ['Completed', 'Done', 'Submitted'].includes(status);
 
 export const TaskManagerScreen: React.FC<{
   tasks: TaskRecord[];
@@ -79,10 +90,10 @@ export const TaskManagerScreen: React.FC<{
   const [view, setView] = useState<'list' | 'cards' | 'gantt'>('list');
   const [zoom, setZoom] = useState<'day' | 'week' | 'month'>('week');
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState(initialFilter === 'active' ? 'ACTIVE' : '');
+  const [quickTab, setQuickTab] = useState<string>(
+    initialFilter === 'overdue' ? 'overdue' : initialFilter === 'active' ? 'active' : 'active',
+  );
   const [priorityFilter, setPriorityFilter] = useState('');
-  const [overdueOnly, setOverdueOnly] = useState(initialFilter === 'overdue');
-  const [kindFilter, setKindFilter] = useState('');
   const [editorOpen, setEditorOpen] = useState(false);
   const [form, setForm] = useState<TaskFormState>(emptyForm());
   const [cascadePreview, setCascadePreview] = useState<{ rootId: string; moves: CascadeMoveItem[] } | null>(null);
@@ -90,26 +101,44 @@ export const TaskManagerScreen: React.FC<{
   const today = todayIso();
   const coreTasks = tasks.filter((t) => t.task_kind === 'core' && !t.archived);
 
+  const tabCounts = useMemo(() => {
+    const nonArch = tasks.filter((t) => !t.archived);
+    return {
+      active: nonArch.filter((t) => !isDoneStatus(t.status)).length,
+      core: nonArch.filter((t) => t.task_kind === 'core').length,
+      child_daily: nonArch.filter((t) => t.task_kind === 'child_daily').length,
+      independent_daily: nonArch.filter((t) => t.task_kind === 'independent_daily').length,
+      blocked: nonArch.filter((t) => t.dependency_status === 'blocked' || t.status === 'Blocked').length,
+      overdue: nonArch.filter((t) => !isDoneStatus(t.status) && t.due_date && t.due_date < today).length,
+      completed: nonArch.filter((t) => isDoneStatus(t.status)).length,
+      archived: tasks.filter((t) => t.archived).length,
+    };
+  }, [tasks, today]);
+
   const filtered = useMemo(() => {
     return tasks.filter((t) => {
-      if (t.archived) return false;
+      if (quickTab === 'archived') {
+        if (!t.archived) return false;
+      } else {
+        if (t.archived) return false;
+        if (quickTab === 'active' && isDoneStatus(t.status)) return false;
+        if (quickTab === 'core' && t.task_kind !== 'core') return false;
+        if (quickTab === 'child_daily' && t.task_kind !== 'child_daily') return false;
+        if (quickTab === 'independent_daily' && t.task_kind !== 'independent_daily') return false;
+        if (quickTab === 'blocked' && t.dependency_status !== 'blocked' && t.status !== 'Blocked') return false;
+        if (quickTab === 'overdue' && (isDoneStatus(t.status) || !t.due_date || t.due_date >= today)) return false;
+        if (quickTab === 'completed' && !isDoneStatus(t.status)) return false;
+      }
       if (query && !t.task_name.toLowerCase().includes(query.toLowerCase()) && !t.notes.toLowerCase().includes(query.toLowerCase())) {
         return false;
       }
-      if (statusFilter === 'ACTIVE' && ['Completed', 'Done', 'Submitted'].includes(t.status)) return false;
-      if (statusFilter && statusFilter !== 'ACTIVE' && t.status !== statusFilter) return false;
       if (priorityFilter && t.priority !== priorityFilter) return false;
-      if (kindFilter && t.task_kind !== kindFilter) return false;
-      if (overdueOnly) {
-        const done = ['Completed', 'Done', 'Submitted'].includes(t.status);
-        if (done || !t.due_date || t.due_date >= today) return false;
-      }
       return true;
     });
-  }, [tasks, query, statusFilter, priorityFilter, kindFilter, overdueOnly, today]);
+  }, [tasks, query, quickTab, priorityFilter, today]);
 
-  const openCreate = () => {
-    setForm(emptyForm());
+  const openCreate = (overrides?: Partial<TaskFormState>) => {
+    setForm(emptyForm(overrides));
     setEditorOpen(true);
   };
 
@@ -197,12 +226,12 @@ export const TaskManagerScreen: React.FC<{
     }
   };
 
-  const handleArchive = async (id: string) => {
+  const handleArchive = async (id: string, archived: boolean) => {
     try {
-      await ipcInvoke('tasks.archive', { id, archived: true });
+      await ipcInvoke('tasks.archive', { id, archived });
       onRefresh();
     } catch (err: unknown) {
-      onError((err as { message?: string })?.message ?? 'Archive failed.');
+      onError((err as { message?: string })?.message ?? 'Archive update failed.');
     }
   };
 
@@ -232,63 +261,61 @@ export const TaskManagerScreen: React.FC<{
             Single owner for Core, Child Daily, and Independent Daily tasks with automatic rollups & Gantt timeline.
           </p>
         </div>
-        <button className="btn btn-primary" disabled={writeFrozen} onClick={openCreate}>
+        <button className="btn btn-primary" disabled={writeFrozen} onClick={() => openCreate()}>
           <Plus size={16} /> Add Task
         </button>
       </div>
 
-      {/* Filter & View Bar */}
-      <div className="card mb-4">
-        <div className="flex-between">
-          <div className="flex-row" style={{ flex: 1 }}>
-            <div style={{ position: 'relative', minWidth: 200, flex: 1 }}>
-              <Search size={15} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--text-muted)' }} />
-              <input
-                className="input"
-                style={{ paddingLeft: 32 }}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search tasks by name or notes…"
-              />
-            </div>
-            <select className="select" style={{ width: 'auto' }} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="">All statuses</option>
-              <option value="ACTIVE">Active only</option>
-              <option value="Not Started">Not Started</option>
-              <option value="In Progress">In Progress</option>
-              <option value="Blocked">Blocked</option>
-              <option value="Completed">Completed</option>
-            </select>
-            <select className="select" style={{ width: 'auto' }} value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value)}>
-              <option value="">All priorities</option>
-              <option value="Critical">Critical</option>
-              <option value="High">High</option>
-              <option value="Medium">Medium</option>
-              <option value="Low">Low</option>
-            </select>
-            <select className="select" style={{ width: 'auto' }} value={kindFilter} onChange={(e) => setKindFilter(e.target.value)}>
-              <option value="">All kinds</option>
-              <option value="core">Core Tasks</option>
-              <option value="child_daily">Child Daily</option>
-              <option value="independent_daily">Independent Daily</option>
-            </select>
-            <label className="flex-row small" style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={overdueOnly} onChange={(e) => setOverdueOnly(e.target.checked)} />
-              Overdue
-            </label>
-          </div>
-
-          <div className="tabs" role="tablist" aria-label="Task view mode">
-            <button className={`tab ${view === 'list' ? 'active' : ''}`} onClick={() => setView('list')}>
+      {/* Horizontal Header Sub-Tab / Filter Bar */}
+      <HeaderFilterBar
+        ariaLabel="Task category filters"
+        activeId={quickTab}
+        onSelect={setQuickTab}
+        items={[
+          { id: 'active', label: 'Active', count: tabCounts.active },
+          { id: 'core', label: 'Core Tasks', count: tabCounts.core },
+          { id: 'child_daily', label: 'Child Daily', count: tabCounts.child_daily },
+          { id: 'independent_daily', label: 'Independent', count: tabCounts.independent_daily },
+          { id: 'blocked', label: 'Blocked', count: tabCounts.blocked },
+          { id: 'overdue', label: 'Overdue', count: tabCounts.overdue },
+          { id: 'completed', label: 'Completed', count: tabCounts.completed },
+          { id: 'archived', label: 'Archived', count: tabCounts.archived },
+        ]}
+        rightSlot={
+          <div className="tabs" role="tablist" aria-label="Task view mode" style={{ padding: 2 }}>
+            <button className={`tab ${view === 'list' ? 'active' : ''}`} style={{ padding: '4px 9px' }} onClick={() => setView('list')}>
               <List size={14} /> List
             </button>
-            <button className={`tab ${view === 'cards' ? 'active' : ''}`} onClick={() => setView('cards')}>
+            <button className={`tab ${view === 'cards' ? 'active' : ''}`} style={{ padding: '4px 9px' }} onClick={() => setView('cards')}>
               <LayoutGrid size={14} /> Cards
             </button>
-            <button className={`tab ${view === 'gantt' ? 'active' : ''}`} onClick={() => setView('gantt')}>
+            <button className={`tab ${view === 'gantt' ? 'active' : ''}`} style={{ padding: '4px 9px' }} onClick={() => setView('gantt')}>
               <GanttChart size={14} /> Gantt
             </button>
           </div>
+        }
+      />
+
+      {/* Compact Search & Priority Bar */}
+      <div className="card mb-4" style={{ padding: '10px 14px' }}>
+        <div className="flex-row">
+          <div style={{ position: 'relative', minWidth: 200, flex: 1 }}>
+            <Search size={15} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--text-muted)' }} />
+            <input
+              className="input"
+              style={{ paddingLeft: 32 }}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search tasks by name or notes…"
+            />
+          </div>
+          <select className="select" style={{ width: 'auto' }} value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value)}>
+            <option value="">All priorities</option>
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
+            <option value="Medium">Medium</option>
+            <option value="Low">Low</option>
+          </select>
         </div>
       </div>
 
@@ -299,7 +326,7 @@ export const TaskManagerScreen: React.FC<{
           title="No matching tasks yet"
           description="Create your first Core, Child Daily, or Independent Daily task to start tracking progress and dependencies."
           action={
-            <button className="btn btn-primary" disabled={writeFrozen} onClick={openCreate}>
+            <button className="btn btn-primary" disabled={writeFrozen} onClick={() => openCreate()}>
               <Plus size={15} /> Create Task
             </button>
           }
@@ -345,17 +372,35 @@ export const TaskManagerScreen: React.FC<{
                       {t.priority}
                     </span>
                   </td>
-                  <td><span className={`badge ${t.status === 'Completed' ? 'badge-success' : t.status === 'Blocked' ? 'badge-danger' : ''}`}>{t.status}</span></td>
+                  <td><span className={`badge ${isDoneStatus(t.status) ? 'badge-success' : t.status === 'Blocked' ? 'badge-danger' : ''}`}>{t.status}</span></td>
                   <td className="tabular small">{t.due_date ?? '—'}</td>
                   <td style={{ width: 120 }}><ProgressBar value={t.progress_pct} /></td>
                   <td className="tabular small muted">{formatMinutes(t.actual_minutes)} / {formatMinutes(t.estimated_minutes)}</td>
                   <td>
                     <div className="row-actions">
+                      <button className="btn btn-ghost btn-sm" onClick={() => openEdit(t)} title="Edit" aria-label={`Edit ${t.task_name}`}>
+                        <Pencil size={13} />
+                      </button>
+                      {t.task_kind === 'core' && !t.archived && (
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          disabled={writeFrozen}
+                          onClick={() => openCreate({ task_kind: 'child_daily', parent_task_id: t.id, skill_id: t.skill_id ?? '', area: t.area, priority: t.priority })}
+                          title="Add Child Daily Task"
+                        >
+                          <Plus size={13} />
+                        </button>
+                      )}
                       <button className="btn btn-ghost btn-sm" disabled={writeFrozen} onClick={() => handleDuplicate(t.id)} title="Duplicate">
                         <Copy size={13} />
                       </button>
-                      <button className="btn btn-ghost btn-sm" disabled={writeFrozen} onClick={() => handleArchive(t.id)} title="Archive">
-                        <Archive size={13} />
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        disabled={writeFrozen}
+                        onClick={() => handleArchive(t.id, !t.archived)}
+                        title={t.archived ? 'Restore' : 'Archive'}
+                      >
+                        {t.archived ? <RotateCcw size={13} /> : <Archive size={13} />}
                       </button>
                       <button className="btn btn-ghost btn-sm" disabled={writeFrozen} onClick={() => handleDelete(t.id)} title="Delete">
                         <Trash2 size={13} color="var(--danger)" />
@@ -384,10 +429,15 @@ export const TaskManagerScreen: React.FC<{
               )}
               <ProgressBar value={t.progress_pct} label={t.has_children ? `Rolled up (${t.child_count} child)` : 'Progress'} />
               <div className="flex-between mt-2">
-                <button className="btn btn-sm" onClick={() => openEdit(t)}>Edit</button>
+                <button className="btn btn-sm" onClick={() => openEdit(t)}><Pencil size={12} /> Edit</button>
                 <div className="row-actions">
-                  <button className="btn btn-ghost btn-sm" disabled={writeFrozen} onClick={() => handleDuplicate(t.id)}><Copy size={13} /></button>
-                  <button className="btn btn-ghost btn-sm" disabled={writeFrozen} onClick={() => handleArchive(t.id)}><Archive size={13} /></button>
+                  <button className="btn btn-ghost btn-sm" disabled={writeFrozen} onClick={() => handleDuplicate(t.id)} title="Duplicate"><Copy size={13} /></button>
+                  <button className="btn btn-ghost btn-sm" disabled={writeFrozen} onClick={() => handleArchive(t.id, !t.archived)} title={t.archived ? 'Restore' : 'Archive'}>
+                    {t.archived ? <RotateCcw size={13} /> : <Archive size={13} />}
+                  </button>
+                  <button className="btn btn-ghost btn-sm" disabled={writeFrozen} onClick={() => handleDelete(t.id)} title="Delete">
+                    <Trash2 size={13} color="var(--danger)" />
+                  </button>
                 </div>
               </div>
             </div>
@@ -408,22 +458,11 @@ export const TaskManagerScreen: React.FC<{
 
           <div className="table-wrap" style={{ position: 'relative' }}>
             <div style={{ minWidth: 760 }}>
-              {/* Today marker */}
-              <div
-                style={{
-                  position: 'relative',
-                  paddingLeft: 210,
-                  marginBottom: 8,
-                  fontSize: 11,
-                  color: 'var(--text-muted)',
-                }}
-              >
+              <div style={{ position: 'relative', paddingLeft: 210, marginBottom: 8, fontSize: 11, color: 'var(--text-muted)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span>{ganttStart.toISOString().slice(5, 10)}</span>
                   <span style={{ color: 'var(--accent)', fontWeight: 700 }}>Today ({today.slice(5)})</span>
-                  <span>
-                    {new Date(ganttStart.getTime() + daySpan * dayMs).toISOString().slice(5, 10)}
-                  </span>
+                  <span>{new Date(ganttStart.getTime() + daySpan * dayMs).toISOString().slice(5, 10)}</span>
                 </div>
               </div>
 
@@ -437,13 +476,7 @@ export const TaskManagerScreen: React.FC<{
                 return (
                   <div
                     key={t.id}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '210px 1fr',
-                      alignItems: 'center',
-                      padding: '6px 0',
-                      borderBottom: '1px solid var(--border-subtle)',
-                    }}
+                    style={{ display: 'grid', gridTemplateColumns: '210px 1fr', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid var(--border-subtle)' }}
                   >
                     <button
                       className="btn btn-ghost btn-sm"
@@ -453,17 +486,7 @@ export const TaskManagerScreen: React.FC<{
                       {t.task_name}
                     </button>
                     <div style={{ position: 'relative', height: 26, background: 'var(--bg-surface-alt)', borderRadius: 6 }}>
-                      <div
-                        style={{
-                          position: 'absolute',
-                          left: `${(4 / daySpan) * 100}%`,
-                          top: 0,
-                          bottom: 0,
-                          width: 2,
-                          background: 'var(--accent)',
-                          opacity: 0.45,
-                        }}
-                      />
+                      <div style={{ position: 'absolute', left: `${(4 / daySpan) * 100}%`, top: 0, bottom: 0, width: 2, background: 'var(--accent)', opacity: 0.45 }} />
                       <button
                         type="button"
                         onClick={() => openEdit(t)}
@@ -477,7 +500,7 @@ export const TaskManagerScreen: React.FC<{
                           height: 20,
                           border: 0,
                           borderRadius: 5,
-                          background: isBlocked ? 'var(--danger)' : t.status === 'Completed' ? 'var(--success)' : 'var(--chart-1)',
+                          background: isBlocked ? 'var(--danger)' : isDoneStatus(t.status) ? 'var(--success)' : 'var(--chart-1)',
                           color: '#fff',
                           fontSize: 11,
                           fontWeight: 600,
@@ -508,15 +531,38 @@ export const TaskManagerScreen: React.FC<{
         </div>
       )}
 
-      {/* Task Add/Edit Drawer */}
+      {/* Centered Task Add/Edit Popup Modal */}
       {editorOpen && (
-        <div className="drawer-overlay" role="dialog" aria-label="Task Editor">
-          <form className="drawer" onSubmit={handleSave}>
-            <div className="flex-between mb-3">
-              <h2 style={{ margin: 0 }}>{form.id ? 'Edit Task' : 'Add New Task'}</h2>
-              <button type="button" className="btn btn-ghost" onClick={() => setEditorOpen(false)} aria-label="Close"><X size={18} /></button>
-            </div>
-
+        <ModalDialog
+          title={form.id ? 'Edit Task' : 'Add New Task'}
+          subtitle="Core tasks roll up progress & hours automatically from Child Daily tasks."
+          size="lg"
+          ariaLabel="Task Editor"
+          onClose={() => setEditorOpen(false)}
+          footer={
+            <>
+              {form.id && (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  style={{ marginRight: 'auto' }}
+                  disabled={writeFrozen}
+                  onClick={async () => {
+                    await handleDelete(form.id!);
+                    setEditorOpen(false);
+                  }}
+                >
+                  <Trash2 size={14} /> Delete Task
+                </button>
+              )}
+              <button type="button" className="btn" onClick={() => setEditorOpen(false)}>Cancel</button>
+              <button type="submit" form="task-editor-form" className="btn btn-primary" disabled={writeFrozen}>
+                {form.id ? 'Save Changes' : 'Create Task'}
+              </button>
+            </>
+          }
+        >
+          <form id="task-editor-form" onSubmit={handleSave}>
             <div className="field">
               <label className="field-label">Task Name</label>
               <input className="input" value={form.task_name} onChange={(e) => setForm({ ...form, task_name: e.target.value })} placeholder="e.g., Implement SQLCipher backup restore tests" required />
@@ -615,49 +661,44 @@ export const TaskManagerScreen: React.FC<{
               <input className="input" value={form.next_action} onChange={(e) => setForm({ ...form, next_action: e.target.value })} placeholder="Concrete 5-minute next step…" />
             </div>
 
-            <div className="field">
+            <div className="field" style={{ marginBottom: 0 }}>
               <label className="field-label">Notes</label>
               <textarea className="textarea" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Context, checklist notes, or blockers…" />
             </div>
-
-            <div className="flex-between mt-3">
-              <button type="button" className="btn" onClick={() => setEditorOpen(false)}>Cancel</button>
-              <button type="submit" className="btn btn-primary" disabled={writeFrozen}>
-                {form.id ? 'Save Changes' : 'Create Task'}
-              </button>
-            </div>
           </form>
-        </div>
+        </ModalDialog>
       )}
 
       {/* Cascade Move Preview Modal */}
       {cascadePreview && (
-        <div className="overlay" role="dialog" aria-label="Dependency Cascade Preview">
-          <div className="modal">
-            <h2 style={{ marginTop: 0 }}>Cascade Dependent Tasks?</h2>
-            <p className="muted small">
-              Moving this task pushes {cascadePreview.moves.length} downstream dependent task(s). Review the schedule shifts below:
-            </p>
-            <div className="table-wrap mb-3">
-              <table className="data-table" style={{ minWidth: 420 }}>
-                <thead><tr><th>Task</th><th>Old Due</th><th>New Due</th></tr></thead>
-                <tbody>
-                  {cascadePreview.moves.map((m) => (
-                    <tr key={m.task_id}>
-                      <td>{m.task_name}</td>
-                      <td className="tabular muted">{m.old_due_date ?? '—'}</td>
-                      <td className="tabular" style={{ fontWeight: 600 }}>{m.new_due_date ?? '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="flex-between">
+        <ModalDialog
+          title="Cascade Dependent Tasks?"
+          subtitle={`Moving this task pushes ${cascadePreview.moves.length} downstream dependent task(s).`}
+          size="md"
+          ariaLabel="Dependency Cascade Preview"
+          onClose={() => setCascadePreview(null)}
+          footer={
+            <>
               <button className="btn" onClick={() => setCascadePreview(null)}>Keep Current Dates</button>
               <button className="btn btn-primary" onClick={handleApplyCascade}>Apply Cascade Moves</button>
-            </div>
+            </>
+          }
+        >
+          <div className="table-wrap">
+            <table className="data-table" style={{ minWidth: 380 }}>
+              <thead><tr><th>Task</th><th>Old Due</th><th>New Due</th></tr></thead>
+              <tbody>
+                {cascadePreview.moves.map((m) => (
+                  <tr key={m.task_id}>
+                    <td>{m.task_name}</td>
+                    <td className="tabular muted">{m.old_due_date ?? '—'}</td>
+                    <td className="tabular" style={{ fontWeight: 600 }}>{m.new_due_date ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </div>
+        </ModalDialog>
       )}
     </div>
   );

@@ -126,3 +126,37 @@ fn chunked_xchacha20_poly1305_backup_envelope_rejects_tampering() {
         ErrorCode::BackupTampered
     );
 }
+
+#[test]
+fn showcase_3month_internship_backup_validates_and_restores_cleanly() {
+    use daily_check_database::{backup::restore_backup, WorkspaceDb};
+    use daily_check_security::crypto::vault::MasterKey;
+    use daily_check_security::middleware::write_freeze::WriteFreezeCoordinator;
+    use std::fs;
+    use std::path::Path;
+    use tempfile::TempDir;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("Docs/Dev/showcase-3month-internship-demo.json");
+    let raw = fs::read(&path).expect("showcase JSON backup should exist");
+
+    let preview = inspect_backup_json(&raw).expect("Setter inspect must accept showcase JSON");
+    assert_eq!(preview.direction, MigrationDirection::SameVersion);
+    assert_eq!(preview.source_version, CURRENT_SCHEMA_VERSION);
+    assert!(!preview.requires_confirmation);
+    assert!(preview.collection_diffs.is_empty(), "Unexpected diffs: {:?}", preview.collection_diffs);
+
+    // Full SQLCipher transactional restore verifying 0 FK violations
+    let td = TempDir::new().unwrap();
+    let mk = MasterKey::from_bytes([42u8; 32]);
+    let mut db = WorkspaceDb::open_encrypted(td.path(), &mk).unwrap();
+    let freeze = WriteFreezeCoordinator::new();
+    let res = restore_backup(&mut db, &freeze, &raw, None, true, true, true)
+        .expect("Full backup restore of showcase JSON must succeed");
+    assert!(res.restored_records >= 250, "Expected rich 90-day showcase dataset, got {}", res.restored_records);
+    let (_cipher, qc_ok, fk_ok) = db.verify_health().unwrap();
+    assert!(qc_ok);
+    assert!(fk_ok);
+}

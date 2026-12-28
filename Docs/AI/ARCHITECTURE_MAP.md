@@ -7,8 +7,9 @@ ErrorHandling  (leaf: typed ErrorCode, AppError, friendly messages, redactor)
 Security       (Crypto, Validators, Middleware, Keyring)
      ▲
   ├── Setter   (Schema v3 Draft 2020-12, v1/v2/v4+ column diff & migrator)
-  ├── Roadmap  (DAG validation, topo layers, required-closure, MD/JSON import, fork, side-quests)
-  ├── Rubric   (5-level offline rubric packs & contiguous evidence evaluator)
+  ├── Storage  (private 0700/0600 UUID evidence store, SHA-256 checks, safe PKZIP Store/Deflate)
+  ├── Roadmap  (DAG validation, topo layers, visual coordinates, MD/JSON import/export, fork, side-quests)
+  ├── Rubric   (5-level read-only rubric packs, manual prior-knowledge overrides & evidence evaluator)
   ├── Analytics(exact-integer metrics, trends, streaks, frozen monthly/yearly reviews)
   └── Plugins  (Ed25519 raw-byte verifier, out-of-process zero-WASI Wasmtime worker)
      ▲

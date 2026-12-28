@@ -8,6 +8,7 @@
     "Wrap"
   ],
   "scripts": {
+    "start": "npm --workspace Wrap run start",
     "dev": "npm --workspace Frontend run dev",
     "build": "npm run build:frontend && npm run build:wrap",
     "build:rust": "node scripts/build-rust.mjs",

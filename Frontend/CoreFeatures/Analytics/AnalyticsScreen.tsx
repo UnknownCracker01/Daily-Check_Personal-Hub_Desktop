@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Lock, Snowflake } from 'lucide-react';
+import { BarChart3, Lock, Pencil, Snowflake, Trash2 } from 'lucide-react';
 import {
   ResponsiveContainer,
   PieChart,
@@ -15,6 +15,7 @@ import {
 import { ipcInvoke } from '../../src/ipc/client';
 import type { AnalyticsDashboard, RouteId } from '../../src/types';
 import { formatMinutes, todayIso } from '../../src/types';
+import { HeaderFilterBar, ModalDialog } from '../SharedUI/Primitives';
 
 interface FrozenReview {
   id: string;
@@ -46,6 +47,7 @@ export const AnalyticsScreen: React.FC<{
   const [periodKey, setPeriodKey] = useState(todayIso().slice(0, 7));
   const [wins, setWins] = useState('');
   const [improvements, setImprovements] = useState('');
+  const [editingReview, setEditingReview] = useState<FrozenReview | null>(null);
 
   const load = async () => {
     try {
@@ -81,6 +83,33 @@ export const AnalyticsScreen: React.FC<{
     }
   };
 
+  const saveEditedReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingReview) return;
+    try {
+      await ipcInvoke('analytics.reviews.freeze', {
+        period_type: editingReview.period_type,
+        period_key: editingReview.period_key,
+        reflection: editingReview.reflection,
+      });
+      setEditingReview(null);
+      onNotify('Review reflection updated.');
+      load();
+    } catch (err: unknown) {
+      onError((err as { message?: string })?.message ?? 'Could not update review.');
+    }
+  };
+
+  const deleteReview = async (id: string) => {
+    try {
+      await ipcInvoke('analytics.reviews.delete', { id });
+      onNotify('Frozen review deleted.');
+      load();
+    } catch (err: unknown) {
+      onError((err as { message?: string })?.message ?? 'Could not delete review.');
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
@@ -88,15 +117,17 @@ export const AnalyticsScreen: React.FC<{
           <h1 className="page-title">Analytics & Reviews</h1>
           <p className="page-subtitle">Exact-integer metrics, interactive drill-downs & frozen Monthly/Yearly reflection snapshots.</p>
         </div>
-        <div className="tabs">
-          <button className={`tab ${tab === 'dashboards' ? 'active' : ''}`} onClick={() => setTab('dashboards')}>
-            <BarChart3 size={14} /> Dashboards
-          </button>
-          <button className={`tab ${tab === 'reviews' ? 'active' : ''}`} onClick={() => setTab('reviews')}>
-            <Snowflake size={14} /> Frozen Reviews
-          </button>
-        </div>
       </div>
+
+      <HeaderFilterBar
+        ariaLabel="Analytics sections"
+        activeId={tab}
+        onSelect={(id) => setTab(id as 'dashboards' | 'reviews')}
+        items={[
+          { id: 'dashboards', label: 'Dashboards', icon: <BarChart3 size={14} /> },
+          { id: 'reviews', label: 'Frozen Reviews', icon: <Snowflake size={14} />, count: reviews.length },
+        ]}
+      />
 
       {tab === 'dashboards' && dash && (
         <>
@@ -214,8 +245,18 @@ export const AnalyticsScreen: React.FC<{
               reviews.map((r) => (
                 <div key={r.id} className="card">
                   <div className="flex-between mb-2">
-                    <strong className="mono">{r.period_key}</strong>
-                    <span className="badge badge-accent">{r.period_type}</span>
+                    <div className="row-actions">
+                      <strong className="mono">{r.period_key}</strong>
+                      <span className="badge badge-accent">{r.period_type}</span>
+                    </div>
+                    <div className="row-actions">
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={writeFrozen} onClick={() => setEditingReview(r)} title="Edit reflection">
+                        <Pencil size={13} />
+                      </button>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={writeFrozen} onClick={() => deleteReview(r.id)} title="Delete review">
+                        <Trash2 size={13} color="var(--danger)" />
+                      </button>
+                    </div>
                   </div>
                   <div className="flex-row small tabular mb-2">
                     <span className="badge">{r.metrics.tasks_completed} done</span>
@@ -229,6 +270,39 @@ export const AnalyticsScreen: React.FC<{
             )}
           </div>
         </div>
+      )}
+
+      {editingReview && (
+        <ModalDialog
+          title={`Edit Reflection — ${editingReview.period_key}`}
+          size="md"
+          onClose={() => setEditingReview(null)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setEditingReview(null)}>Cancel</button>
+              <button type="submit" form="edit-review-form" className="btn btn-primary" disabled={writeFrozen}>Save Reflection</button>
+            </>
+          }
+        >
+          <form id="edit-review-form" onSubmit={saveEditedReview}>
+            <div className="field">
+              <label className="field-label">Wins</label>
+              <textarea
+                className="textarea"
+                value={editingReview.reflection?.wins ?? ''}
+                onChange={(e) => setEditingReview({ ...editingReview, reflection: { ...editingReview.reflection, wins: e.target.value } })}
+              />
+            </div>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label className="field-label">Improvements / Adjustments</label>
+              <textarea
+                className="textarea"
+                value={editingReview.reflection?.improvements ?? ''}
+                onChange={(e) => setEditingReview({ ...editingReview, reflection: { ...editingReview.reflection, improvements: e.target.value } })}
+              />
+            </div>
+          </form>
+        </ModalDialog>
       )}
     </div>
   );

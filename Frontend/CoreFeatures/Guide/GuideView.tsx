@@ -22,7 +22,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     title: 'Grow Skills with Offline Rubrics',
     route: 'skills',
-    body: 'Track skill levels, attach verified https:// evidence links, and evaluate contiguous 5-level mastery from your Learning History.',
+    body: 'Track skill levels, attach verified https:// links or local files (PDF, DOC/DOCX, PNG/JPG/WEBP, TXT/MD), and manually check off prior-knowledge rubric levels.',
   },
   {
     title: 'Reflect in Your Daily Diary',
@@ -32,7 +32,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     title: 'Plan Visually with DAG Roadmaps',
     route: 'roadmap',
-    body: 'Import safe Markdown/JSON roadmaps, fork plans with or without skill mappings, manage side quests, and inspect Next Unblocked steps.',
+    body: 'Build roadmap.sh-style visual graphs with draggable nodes, branches/forks, prerequisite edges, cycle prevention, Undo/Save, and JSON/MD file import/export.',
   },
   {
     title: 'Guarded BYOK AI Agent',

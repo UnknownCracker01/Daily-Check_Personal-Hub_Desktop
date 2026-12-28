@@ -1,7 +1,7 @@
 use daily_check_database::{db_err, now_iso_utc, today_civil_date};
 use daily_check_error::{AppError, AppResult, ErrorCode};
+use daily_check_security::validators::evidence::validate_evidence_ref;
 use daily_check_security::validators::text::{validate_safe_markdown, validate_text};
-use daily_check_security::validators::url_path::validate_http_https_url;
 use jiff::civil::Date;
 use jiff::ToSpan;
 use rusqlite::{params, Connection};
@@ -686,7 +686,7 @@ pub fn list_skills(conn: &Connection, include_archived: bool) -> AppResult<Vec<S
 
 pub fn create_skill(conn: &Connection, input: SkillInput) -> AppResult<SkillRecord> {
     let name = validate_text("skill_name", &input.skill_name, 160, true)?;
-    let evidence_link = validate_http_https_url("evidence_link", &input.evidence_link)?;
+    let evidence_link = validate_evidence_ref("evidence_link", &input.evidence_link)?;
     let notes = validate_safe_markdown("notes", &input.notes, 16_000)?;
     let id = Uuid::now_v7().to_string();
     let now = now_iso_utc();
@@ -724,7 +724,7 @@ pub fn create_skill(conn: &Connection, input: SkillInput) -> AppResult<SkillReco
 
 pub fn update_skill(conn: &Connection, id: &str, input: SkillInput) -> AppResult<SkillRecord> {
     let name = validate_text("skill_name", &input.skill_name, 160, true)?;
-    let evidence_link = validate_http_https_url("evidence_link", &input.evidence_link)?;
+    let evidence_link = validate_evidence_ref("evidence_link", &input.evidence_link)?;
     let notes = validate_safe_markdown("notes", &input.notes, 16_000)?;
     let now = now_iso_utc();
     let subs_json = serde_json::to_string(&input.sub_skills).unwrap_or_else(|_| "[]".into());
@@ -772,6 +772,16 @@ pub fn set_skill_archived(conn: &Connection, id: &str, archived: bool) -> AppRes
         params![if archived { 1 } else { 0 }, now, id],
     )
     .map_err(db_err)?;
+    Ok(())
+}
+
+pub fn delete_skill(conn: &Connection, id: &str) -> AppResult<()> {
+    let changed = conn
+        .execute("DELETE FROM skills WHERE id = ?1", params![id])
+        .map_err(db_err)?;
+    if changed == 0 {
+        return Err(AppError::new(ErrorCode::NotFound, "Skill not found."));
+    }
     Ok(())
 }
 
@@ -895,7 +905,7 @@ pub fn recalc_skill_totals(conn: &Connection, skill_id: &str) -> AppResult<()> {
 
 pub fn create_learning(conn: &Connection, input: LearningInput) -> AppResult<LearningRecord> {
     let focus = validate_text("activity_focus", &input.activity_focus, 200, true)?;
-    let evidence_link = validate_http_https_url("evidence_link", &input.evidence_link)?;
+    let evidence_link = validate_evidence_ref("evidence_link", &input.evidence_link)?;
     let notes = validate_safe_markdown("notes", &input.notes, 16_000)?;
     let start = if input.start_date.trim().is_empty() {
         today_civil_date()
@@ -946,7 +956,7 @@ pub fn create_learning(conn: &Connection, input: LearningInput) -> AppResult<Lea
 
 pub fn update_learning(conn: &Connection, id: &str, input: LearningInput) -> AppResult<LearningRecord> {
     let focus = validate_text("activity_focus", &input.activity_focus, 200, true)?;
-    let evidence_link = validate_http_https_url("evidence_link", &input.evidence_link)?;
+    let evidence_link = validate_evidence_ref("evidence_link", &input.evidence_link)?;
     let notes = validate_safe_markdown("notes", &input.notes, 16_000)?;
     let old_skill: String = conn
         .query_row("SELECT skill_id FROM learning_history WHERE id = ?1", params![id], |r| r.get(0))
@@ -1188,6 +1198,7 @@ pub struct DropdownOption {
     pub color_token: String,
     pub sort_order: i64,
     pub is_active: bool,
+    pub is_disabled: bool,
     pub is_preset: bool,
     pub usage_count: i64,
 }
@@ -1222,6 +1233,7 @@ pub fn list_dropdown_options(conn: &Connection, category: Option<&str>) -> AppRe
     };
     let mut stmt = conn.prepare(sql).map_err(db_err)?;
     let map_row = |r: &rusqlite::Row<'_>| {
+        let active = r.get::<_, i64>(6)? != 0;
         Ok(DropdownOption {
             id: r.get(0)?,
             category: r.get(1)?,
@@ -1229,7 +1241,8 @@ pub fn list_dropdown_options(conn: &Connection, category: Option<&str>) -> AppRe
             label: r.get(3)?,
             color_token: r.get(4)?,
             sort_order: r.get(5)?,
-            is_active: r.get::<_, i64>(6)? != 0,
+            is_active: active,
+            is_disabled: !active,
             is_preset: r.get::<_, i64>(7)? != 0,
             usage_count: 0,
         })
@@ -1252,8 +1265,8 @@ pub fn list_dropdown_options(conn: &Connection, category: Option<&str>) -> AppRe
     Ok(opts)
 }
 
-pub fn count_dropdown_usage(conn: &Connection, category: &str, value: &str) -> i64 {
-    let (table, col) = match category {
+fn dropdown_usage_target(category: &str) -> (&'static str, &'static str) {
+    match category {
         "area" => ("tasks", "area"),
         "task_type" => ("tasks", "task_type"),
         "priority" => ("tasks", "priority"),
@@ -1261,14 +1274,244 @@ pub fn count_dropdown_usage(conn: &Connection, category: &str, value: &str) -> i
         "energy_level" => ("tasks", "energy_level"),
         "preferred_time" => ("tasks", "preferred_time"),
         "skill_category" => ("skills", "category"),
+        "skill_status" => ("skills", "overall_status"),
         "mood" => ("diary_entries", "mood"),
         "learning_activity_type" => ("learning_history", "activity_type"),
         "resource_type" => ("learning_history", "resource_type"),
         "learning_mode" => ("learning_history", "learning_mode"),
-        _ => return 0,
-    };
+        "event_category" => ("calendar_events", "category"),
+        _ => ("", ""),
+    }
+}
+
+pub fn count_dropdown_usage(conn: &Connection, category: &str, value: &str) -> i64 {
+    let (table, col) = dropdown_usage_target(category);
+    if table.is_empty() {
+        return 0;
+    }
     let sql = format!("SELECT COUNT(*) FROM {table} WHERE {col} = ?1");
     conn.query_row(&sql, params![value], |r| r.get(0)).unwrap_or(0)
+}
+
+pub fn add_dropdown_option(
+    conn: &Connection,
+    category: &str,
+    raw_value: &str,
+    raw_label: &str,
+    color_token: &str,
+) -> AppResult<DropdownOption> {
+    let cat = validate_text("category", category, 64, true)?;
+    let val = validate_text("value", raw_value, 80, true)?;
+    let label = validate_text("label", if raw_label.trim().is_empty() { &val } else { raw_label }, 100, true)?;
+    let color = validate_dropdown_color(color_token);
+
+    // Friendly case-insensitive uniqueness check BEFORE insert so UNIQUE errors never leak raw DB errors.
+    let existing: Option<(String, String, i64, i64)> = conn
+        .query_row(
+            "SELECT value, label, is_active, is_preset FROM dropdown_options
+             WHERE category = ?1 AND (LOWER(value) = LOWER(?2) OR LOWER(label) = LOWER(?3))
+             LIMIT 1",
+            params![cat, val, label],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .ok();
+    if let Some((_ex_val, ex_label, ex_active, ex_preset)) = existing {
+        let kind = if ex_preset != 0 { "default preset" } else { "custom" };
+        let state_hint = if ex_active == 0 {
+            " It is currently disabled — re-enable it from the list instead of adding a duplicate."
+        } else {
+            " Choose a different name or edit the existing option."
+        };
+        return Err(AppError::new(
+            ErrorCode::Conflict,
+            format!("Option '{ex_label}' already exists in '{cat}' ({kind} option).{state_hint}"),
+        ));
+    }
+
+    let id = Uuid::now_v7().to_string();
+    let sort_order: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM dropdown_options WHERE category = ?1",
+            params![cat],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+
+    conn.execute(
+        "INSERT INTO dropdown_options (id, category, value, label, color_token, sort_order, is_active, is_preset)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 0)",
+        params![id, cat, val, label, color, sort_order],
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(err, _) if err.code == rusqlite::ErrorCode::ConstraintViolation => {
+            AppError::new(
+                ErrorCode::Conflict,
+                format!("Option '{label}' already exists in category '{cat}'."),
+            )
+        }
+        other => db_err(other),
+    })?;
+
+    Ok(DropdownOption {
+        id,
+        category: cat,
+        value: val,
+        label,
+        color_token: color.to_string(),
+        sort_order,
+        is_active: true,
+        is_disabled: false,
+        is_preset: false,
+        usage_count: 0,
+    })
+}
+
+fn validate_dropdown_color(token: &str) -> &'static str {
+    match token.trim() {
+        "accent" => "accent",
+        "success" => "success",
+        "warning" => "warning",
+        "danger" => "danger",
+        "muted" => "muted",
+        "chart-1" => "chart-1",
+        "chart-2" => "chart-2",
+        "chart-3" => "chart-3",
+        "chart-4" => "chart-4",
+        "chart-5" => "chart-5",
+        _ => "accent",
+    }
+}
+
+pub fn rename_dropdown_option(
+    conn: &Connection,
+    id: &str,
+    raw_label: &str,
+    color_token: Option<&str>,
+) -> AppResult<DropdownOption> {
+    let label = validate_text("label", raw_label, 100, true)?;
+    let (category, value, curr_color, sort_order, is_active, is_preset): (
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+    ) = conn
+        .query_row(
+            "SELECT category, value, color_token, sort_order, is_active, is_preset FROM dropdown_options WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .map_err(|_| AppError::new(ErrorCode::NotFound, "Dropdown option not found."))?;
+
+    let dup: Option<String> = conn
+        .query_row(
+            "SELECT label FROM dropdown_options WHERE category = ?1 AND id != ?2 AND LOWER(label) = LOWER(?3) LIMIT 1",
+            params![category, id, label],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some(ex) = dup {
+        return Err(AppError::new(
+            ErrorCode::Conflict,
+            format!("Another option in '{category}' already uses the label '{ex}'."),
+        ));
+    }
+
+    let next_color = color_token
+        .filter(|c| !c.trim().is_empty())
+        .map(validate_dropdown_color)
+        .unwrap_or_else(|| validate_dropdown_color(&curr_color));
+
+    conn.execute(
+        "UPDATE dropdown_options SET label = ?1, color_token = ?2 WHERE id = ?3",
+        params![label, next_color, id],
+    )
+    .map_err(db_err)?;
+
+    let usage_count = count_dropdown_usage(conn, &category, &value);
+    Ok(DropdownOption {
+        id: id.to_string(),
+        category,
+        value,
+        label,
+        color_token: next_color.to_string(),
+        sort_order,
+        is_active: is_active != 0,
+        is_disabled: is_active == 0,
+        is_preset: is_preset != 0,
+        usage_count,
+    })
+}
+
+pub fn delete_custom_dropdown_option(
+    conn: &mut Connection,
+    id: &str,
+    reassign_to: Option<&str>,
+) -> AppResult<i64> {
+    let (category, value, is_preset): (String, String, i64) = conn
+        .query_row(
+            "SELECT category, value, is_preset FROM dropdown_options WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|_| AppError::new(ErrorCode::NotFound, "Dropdown option not found."))?;
+
+    if is_preset != 0 {
+        return Err(AppError::new(
+            ErrorCode::ForbiddenOperation,
+            "Default preset options cannot be permanently deleted. You can rename, restyle, or disable them instead.",
+        ));
+    }
+
+    let usage = count_dropdown_usage(conn, &category, &value);
+    let target = reassign_to.map(str::trim).filter(|s| !s.is_empty());
+
+    if usage > 0 && target.is_none() {
+        return Err(AppError::new(
+            ErrorCode::Conflict,
+            format!(
+                "This custom option is used by {usage} record(s). Choose a replacement option to reassign them before deleting."
+            ),
+        ));
+    }
+
+    let tx = conn.transaction().map_err(db_err)?;
+    let mut reassigned = 0i64;
+    if let Some(to_val) = target {
+        if to_val == value {
+            return Err(AppError::new(
+                ErrorCode::ValidationFailed,
+                "Choose a different replacement option before deleting.",
+            ));
+        }
+        let exists: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM dropdown_options WHERE category = ?1 AND value = ?2 AND id != ?3",
+                params![category, to_val, id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if exists == 0 {
+            return Err(AppError::new(
+                ErrorCode::NotFound,
+                "Selected replacement option does not exist in this category.",
+            ));
+        }
+        let (table, col) = dropdown_usage_target(&category);
+        if !table.is_empty() {
+            let sql = format!("UPDATE {table} SET {col} = ?1 WHERE {col} = ?2");
+            reassigned = tx.execute(&sql, params![to_val, value]).map_err(db_err)? as i64;
+        }
+    }
+
+    tx.execute(
+        "DELETE FROM dropdown_options WHERE id = ?1 AND is_preset = 0",
+        params![id],
+    )
+    .map_err(db_err)?;
+    tx.commit().map_err(db_err)?;
+    Ok(reassigned)
 }
 
 pub fn merge_dropdown_option(conn: &mut Connection, category: &str, from_value: &str, to_value: &str) -> AppResult<i64> {
@@ -1279,20 +1522,7 @@ pub fn merge_dropdown_option(conn: &mut Connection, category: &str, from_value: 
         ));
     }
     let tx = conn.transaction().map_err(db_err)?;
-    let (table, col) = match category {
-        "area" => ("tasks", "area"),
-        "task_type" => ("tasks", "task_type"),
-        "priority" => ("tasks", "priority"),
-        "status" => ("tasks", "status"),
-        "energy_level" => ("tasks", "energy_level"),
-        "preferred_time" => ("tasks", "preferred_time"),
-        "skill_category" => ("skills", "category"),
-        "mood" => ("diary_entries", "mood"),
-        "learning_activity_type" => ("learning_history", "activity_type"),
-        "resource_type" => ("learning_history", "resource_type"),
-        "learning_mode" => ("learning_history", "learning_mode"),
-        _ => ("", ""),
-    };
+    let (table, col) = dropdown_usage_target(category);
     let reassigned = if !table.is_empty() {
         let sql = format!("UPDATE {table} SET {col} = ?1 WHERE {col} = ?2");
         tx.execute(&sql, params![to_value, from_value]).map_err(db_err)? as i64
