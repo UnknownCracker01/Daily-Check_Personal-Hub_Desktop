@@ -1,0 +1,28 @@
+[package]
+name = "daily-check-plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "daily-check-plugin-worker"
+path = "worker_main.rs"
+
+[dependencies]
+daily-check-error.workspace = true
+daily-check-security.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+wasmtime.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+tempfile.workspace = true
+wasm-encoder.workspace = true

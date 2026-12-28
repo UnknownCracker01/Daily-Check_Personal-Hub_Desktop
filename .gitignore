@@ -1,0 +1,40 @@
+# Build artifacts
+target/
+/tmp/daily-check-desktop-target/
+Frontend/dist/
+Wrap/dist/
+Wrap/release/
+Wrap/bin/
+*.map
+
+# Dependencies
+node_modules/
+Frontend/node_modules/
+Wrap/node_modules/
+
+# Encrypted databases, backups, and sensitive runtime state
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.vault.json
+*.backup.json
+*.secret
+*.key
+*.pem
+*.p12
+*.pfx
+.env
+.env.*
+recovery-key*.txt
+
+# Logs and OS/editor junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json

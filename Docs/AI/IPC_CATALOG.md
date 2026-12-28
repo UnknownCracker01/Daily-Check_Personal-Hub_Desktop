@@ -1,0 +1,56 @@
+# IPC_CATALOG — Closed Operation Allowlist
+
+All operations traverse `window.dailyCheckHub.invoke(op, payload)` -> Electron Main (`ALLOWED_IPC_OPS`) -> framed stdin/stdout pipe -> `Security::Middleware::allowlist` -> `Backend/Controllers`.
+
+## Public Vault Ops (No session token required)
+- `vault.status` — check workspace initialization, lock state, write-freeze state, recovery slot info
+- `vault.create` — create SQLCipher workspace + wrap master key + return one-time Base32 Recovery Key
+- `vault.unlock` — derive KDF + unwrap master key (throttled backoff) + issue RAM session token
+- `vault.recover` — unwrap via Base32 Recovery Key, rotate passphrase/recovery key (`key_epoch + 1`)
+- `vault.inspect_backup` — inspect & `Setter/` migrate-preview a portable JSON backup (or encrypted envelope metadata)
+- `vault.restore_from_backup` — restore workspace from backup with explicit confirmation token
+- `diagnostics.redacted` — return redacted diagnostic bundle safe for support sharing
+
+## Authenticated Read Ops (Session token required, allowed during Write-Freeze)
+- `vault.lock` — zeroize RAM master key, rotate/clear session token
+- `overview.get` — KPIs, today's focus summary, upcoming events, unblocked roadmap steps, 10-day activity
+- `tasks.list` — list tasks with filters, sort, hierarchy rollups, and dependency status
+- `tasks.preview_cascade` — preview topological finish-to-start date cascade move
+- `skills.list` — list skills with rolled-up hours & last practiced
+- `rubric.get` — get 5-level rubric packs & contiguous evidence evaluation
+- `learning.list` — list chronological learning history records
+- `diary.get_by_date` — fetch diary entry + soft linked tasks & sessions for civil date
+- `diary.list` — search/list past diary entries with snippets
+- `planners.weekly.get` — fetch ISO-week planner respecting `weekStart`, workload alert, events & due tasks
+- `planners.monthly.get` — fetch monthly calendar grid, goals, focus skills & due tasks
+- `roadmaps.list` — list roadmaps with DAG validation, topological layers, closure warnings & unblocked queue
+- `analytics.dashboard` — exact-integer Recharts datasets & streaks
+- `analytics.reviews.list` — list frozen Monthly/Yearly review snapshots
+- `dropdowns.list` — list dropdown options by category (with usage counts)
+- `settings.get` — read preferences, theme, density, backup schedule & `Custom/` policy status
+- `plugins.list` — list installed plugins, publisher pins & permission grants
+- `search.global` — instant global search across tasks, skills, diary, learning, roadmaps & planners
+- `ai.status` — provider masked key statuses (`••••a1b2`), never raw keys
+- `ai.read.preview_payload` — inspect exact `<UNTRUSTED_WORKSPACE_DATA>` payload before sending
+- `ai.usage.summary` — token, request, estimated cost ledger & recent AI activity
+- `ai.proposals.list` — list pending/applied/undone Modify Mode proposals
+- `backup.inspect` — inspect backup file with `Setter/` migration preview
+- `write_freeze.status` — read active Write-Freeze state
+- `guide.status` — read Dynamic Guide tour completion/skip state
+
+## Authenticated Mutating Ops (Session token required, BLOCKED during Write-Freeze)
+- `vault.change_passphrase` / `vault.rotate_recovery_key`
+- `tasks.create` / `tasks.update` / `tasks.duplicate` / `tasks.archive` / `tasks.delete` / `tasks.apply_cascade`
+- `skills.create` / `skills.update` / `skills.archive` / `skills.restore`
+- `learning.create` / `learning.update` / `learning.delete`
+- `diary.upsert` / `diary.archive`
+- `events.create` / `events.update` / `events.delete`
+- `planners.weekly.upsert` / `planners.monthly.upsert`
+- `roadmaps.create` / `roadmaps.activate` / `roadmaps.import` / `roadmaps.fork` / `roadmaps.update_node_mapping` / `roadmaps.add_side_quest` / `roadmaps.toggle_side_quest` / `roadmaps.archive`
+- `analytics.reviews.freeze`
+- `dropdowns.add` / `dropdowns.rename` / `dropdowns.reorder` / `dropdowns.toggle_active` / `dropdowns.merge`
+- `settings.update` / `guide.update`
+- `ai.key.save` / `ai.key.remove` / `ai.key.test`
+- `ai.read.ask` / `ai.modify.propose` / `ai.modify.approve` / `ai.modify.reject` / `ai.modify.undo`
+- `plugins.install` / `plugins.set_grants` / `plugins.revoke` / `plugins.run`
+- `backup.export` / `backup.restore` (requires explicit Ask-First confirmation token; acquires `WriteFreezeLease`)

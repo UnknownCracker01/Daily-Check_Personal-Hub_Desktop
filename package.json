@@ -1,0 +1,30 @@
+{
+  "name": "daily-check-personal-hub-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Daily Check — Personal Hub (Desktop Edition)",
+  "workspaces": [
+    "Frontend",
+    "Wrap"
+  ],
+  "scripts": {
+    "dev": "npm --workspace Frontend run dev",
+    "build": "npm run build:frontend && npm run build:wrap",
+    "build:rust": "node scripts/build-rust.mjs",
+    "build:frontend": "npm --workspace Frontend run build",
+    "build:wrap": "npm --workspace Wrap run build",
+    "typecheck": "npm --workspace Frontend run typecheck && npm --workspace Wrap run typecheck",
+    "test": "npm run test:rust && npm run test:ui",
+    "test:rust": "node scripts/test-rust.mjs",
+    "test:ui": "vitest run",
+    "verify:hygiene": "node scripts/verify-hygiene.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
