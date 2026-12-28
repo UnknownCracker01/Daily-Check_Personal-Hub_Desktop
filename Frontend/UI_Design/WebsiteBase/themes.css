@@ -1,0 +1,164 @@
+/*
+ * 5 Distinct Microsoft Fluent 2 Built-In Themes (WCAG 2.2 AA/AAA)
+ * Each theme defines distinct surfaces, accent hue, shadow warmth, and --chart-1..5 palette.
+ */
+
+/* 1. Fluent Warm Light (Alabaster paper, warm Mica, burnished copper) */
+html[data-theme="fluent-warm-light"] {
+  color-scheme: light;
+  --bg-canvas: #f7f3ee;
+  --bg-mica: rgba(252, 249, 244, 0.86);
+  --bg-surface: #fffdf9;
+  --bg-surface-alt: #f0e9df;
+  --bg-hover: #ebe2d5;
+  --text-primary: #241d17;
+  --text-secondary: #5c4f43;
+  --text-muted: #786a5c;
+  --border-subtle: #e0d5c7;
+  --border-strong: #c4b5a2;
+  --accent: #b5542b;
+  --accent-hover: #974320;
+  --accent-soft: #f6e4da;
+  --accent-ink: #ffffff;
+  --success: #1f7a4c;
+  --success-soft: #e0f3e8;
+  --warning: #b36b00;
+  --warning-soft: #fdf0d8;
+  --danger: #b42336;
+  --danger-soft: #fbe3e6;
+  --shadow-card: 0 2px 6px rgba(68, 43, 22, 0.07), 0 0 0 1px rgba(105, 76, 48, 0.06);
+  --shadow-elevated: 0 12px 32px rgba(68, 43, 22, 0.16);
+  --chart-1: #b5542b;
+  --chart-2: #2f7d78;
+  --chart-3: #c4871d;
+  --chart-4: #6a5b8d;
+  --chart-5: #4f6d4a;
+}
+
+/* 2. Fluent Warm Dark (Deep espresso canvas, warm walnut elevation, luminous copper/amber) */
+html[data-theme="fluent-warm-dark"] {
+  color-scheme: dark;
+  --bg-canvas: #191411;
+  --bg-mica: rgba(34, 27, 23, 0.88);
+  --bg-surface: #251e19;
+  --bg-surface-alt: #2f2620;
+  --bg-hover: #3a2f28;
+  --text-primary: #f6efe7;
+  --text-secondary: #cbbcad;
+  --text-muted: #a19081;
+  --border-subtle: #3d3129;
+  --border-strong: #58473b;
+  --accent: #e88e5a;
+  --accent-hover: #f3a273;
+  --accent-soft: rgba(232, 142, 90, 0.18);
+  --accent-ink: #1e130c;
+  --success: #5cc98f;
+  --success-soft: rgba(92, 201, 143, 0.16);
+  --warning: #f2bd57;
+  --warning-soft: rgba(242, 189, 87, 0.16);
+  --danger: #f07b87;
+  --danger-soft: rgba(240, 123, 135, 0.18);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 224, 198, 0.06);
+  --shadow-elevated: 0 18px 40px rgba(0, 0, 0, 0.6);
+  --chart-1: #e88e5a;
+  --chart-2: #5fb8ad;
+  --chart-3: #f2bd57;
+  --chart-4: #a995d4;
+  --chart-5: #88be7d;
+}
+
+/* 3. Fluent Cool Paper (Crisp slate/off-white canvas, calm cobalt blue accent) */
+html[data-theme="fluent-cool-paper"] {
+  color-scheme: light;
+  --bg-canvas: #f2f5f9;
+  --bg-mica: rgba(248, 250, 253, 0.88);
+  --bg-surface: #ffffff;
+  --bg-surface-alt: #e8eef5;
+  --bg-hover: #dde5f0;
+  --text-primary: #142030;
+  --text-secondary: #43556b;
+  --text-muted: #64748b;
+  --border-subtle: #d5dfec;
+  --border-strong: #b4c4d9;
+  --accent: #1d5fb8;
+  --accent-hover: #154a91;
+  --accent-soft: #e0ecfb;
+  --accent-ink: #ffffff;
+  --success: #0f766e;
+  --success-soft: #d9f3ef;
+  --warning: #a16207;
+  --warning-soft: #fef3c7;
+  --danger: #be123c;
+  --danger-soft: #ffe4e8;
+  --shadow-card: 0 2px 6px rgba(15, 35, 65, 0.07), 0 0 0 1px rgba(29, 95, 184, 0.06);
+  --shadow-elevated: 0 12px 32px rgba(15, 35, 65, 0.16);
+  --chart-1: #1d5fb8;
+  --chart-2: #0f766e;
+  --chart-3: #4f46e5;
+  --chart-4: #0284c7;
+  --chart-5: #d97706;
+}
+
+/* 4. Soft Lavender (Gentle warm-violet canvas, muted plum/indigo accent) */
+html[data-theme="soft-lavender"] {
+  color-scheme: light;
+  --bg-canvas: #f5f2fa;
+  --bg-mica: rgba(250, 247, 253, 0.88);
+  --bg-surface: #fefcff;
+  --bg-surface-alt: #ece6f6;
+  --bg-hover: #e2daf0;
+  --text-primary: #231932;
+  --text-secondary: #534568;
+  --text-muted: #706285;
+  --border-subtle: #dcd3ec;
+  --border-strong: #c0b1d8;
+  --accent: #6c43a3;
+  --accent-hover: #563385;
+  --accent-soft: #ebe1f8;
+  --accent-ink: #ffffff;
+  --success: #2a7a62;
+  --success-soft: #dff2ec;
+  --warning: #a36619;
+  --warning-soft: #fbecd7;
+  --danger: #a82854;
+  --danger-soft: #f9e1ea;
+  --shadow-card: 0 2px 8px rgba(62, 34, 98, 0.08), 0 0 0 1px rgba(108, 67, 163, 0.06);
+  --shadow-elevated: 0 14px 36px rgba(62, 34, 98, 0.18);
+  --chart-1: #6c43a3;
+  --chart-2: #a84e84;
+  --chart-3: #4473a8;
+  --chart-4: #368778;
+  --chart-5: #c98a36;
+}
+
+/* 5. High Contrast Ink (WCAG AAA monochrome + vivid focus accent) */
+html[data-theme="high-contrast-ink"] {
+  color-scheme: light;
+  --bg-canvas: #ffffff;
+  --bg-mica: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-surface-alt: #f0f0f0;
+  --bg-hover: #e2e2e2;
+  --text-primary: #000000;
+  --text-secondary: #111111;
+  --text-muted: #2b2b2b;
+  --border-subtle: #000000;
+  --border-strong: #000000;
+  --accent: #0044cc;
+  --accent-hover: #002e8a;
+  --accent-soft: #e6eeff;
+  --accent-ink: #ffffff;
+  --success: #005a28;
+  --success-soft: #dff5e8;
+  --warning: #7a4200;
+  --warning-soft: #fff2d6;
+  --danger: #99001f;
+  --danger-soft: #ffe3e8;
+  --shadow-card: 0 0 0 2px #000000;
+  --shadow-elevated: 0 0 0 3px #000000;
+  --chart-1: #0044cc;
+  --chart-2: #000000;
+  --chart-3: #005a28;
+  --chart-4: #7a4200;
+  --chart-5: #99001f;
+}

@@ -22,6 +22,8 @@ pub struct OverviewView {
     pub active_skills: i64,
     pub total_learning_minutes: i64,
     pub completion_rate_bps: i64,
+    pub monthly_completion_pct: i64,
+    pub yearly_completion_pct: i64,
     pub todays_focus_tasks: Vec<TaskRecord>,
     pub upcoming_events: Vec<CalendarEvent>,
     pub next_unblocked_steps: Vec<Value>,
@@ -158,9 +160,33 @@ pub fn build_overview_view(conn: &Connection) -> AppResult<OverviewView> {
     let events = list_events(conn)?;
     let roadmaps = build_roadmap_views(conn, false)?;
 
+    let month_prefix = &today[..7.min(today.len())];
+    let year_prefix = &today[..4.min(today.len())];
+    let is_done = |s: &str| matches!(s, "Completed" | "Done" | "Submitted");
+
+    let month_tasks: Vec<&TaskRecord> = tasks
+        .iter()
+        .filter(|t| t.due_date.as_deref().map(|d| d.starts_with(month_prefix)).unwrap_or(false))
+        .collect();
+    let monthly_completion_pct = if month_tasks.is_empty() {
+        0
+    } else {
+        (month_tasks.iter().filter(|t| is_done(&t.status)).count() as i64 * 100) / (month_tasks.len() as i64)
+    };
+
+    let year_tasks: Vec<&TaskRecord> = tasks
+        .iter()
+        .filter(|t| t.due_date.as_deref().map(|d| d.starts_with(year_prefix)).unwrap_or(false))
+        .collect();
+    let yearly_completion_pct = if year_tasks.is_empty() {
+        0
+    } else {
+        (year_tasks.iter().filter(|t| is_done(&t.status)).count() as i64 * 100) / (year_tasks.len() as i64)
+    };
+
     let todays_focus_tasks: Vec<TaskRecord> = tasks
         .into_iter()
-        .filter(|t| !matches!(t.status.as_str(), "Completed" | "Done" | "Submitted"))
+        .filter(|t| !is_done(&t.status))
         .filter(|t| {
             t.due_date
                 .as_deref()
@@ -200,6 +226,8 @@ pub fn build_overview_view(conn: &Connection) -> AppResult<OverviewView> {
         active_skills: skills.len() as i64,
         total_learning_minutes: dash.total_learning_minutes,
         completion_rate_bps: dash.completion_rate_bps,
+        monthly_completion_pct,
+        yearly_completion_pct,
         todays_focus_tasks,
         upcoming_events,
         next_unblocked_steps,

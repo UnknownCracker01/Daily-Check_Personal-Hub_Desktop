@@ -162,23 +162,36 @@ pub fn create_task(conn: &Connection, mut input: TaskInput) -> AppResult<TaskRec
     input.notes = validate_safe_markdown("notes", &input.notes, 16_000)?;
     input.next_action = validate_text("next_action", &input.next_action, 300, false)?;
 
-    // Child inheritance from parent Core task when omitted
+    // Child inheritance & strict 4-part hierarchy check (only 'core' tasks may have children)
     if let Some(pid) = input.parent_task_id.clone().filter(|s| !s.is_empty()) {
         let parent = conn
             .query_row(
-                "SELECT skill_id, priority, area FROM tasks WHERE id = ?1",
+                "SELECT task_kind, skill_id, priority, area FROM tasks WHERE id = ?1",
                 params![pid],
-                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
             )
             .map_err(|_| AppError::new(ErrorCode::NotFound, "Parent core task not found."))?;
+        if parent.0 != "core" {
+            return Err(AppError::new(
+                ErrorCode::ValidationFailed,
+                "Only Core Tasks can have child daily tasks.",
+            ));
+        }
         if input.skill_id.is_none() {
-            input.skill_id = parent.0;
+            input.skill_id = parent.1;
         }
         if input.priority.trim().is_empty() {
-            input.priority = parent.1;
+            input.priority = parent.2;
         }
         if input.area.trim().is_empty() {
-            input.area = parent.2;
+            input.area = parent.3;
         }
         input.task_kind = "child_daily".to_string();
     }
@@ -242,6 +255,31 @@ pub fn update_task(conn: &Connection, id: &str, mut input: TaskInput) -> AppResu
         return Err(AppError::new(
             ErrorCode::CycleDetected,
             "A task cannot be its own parent.",
+        ));
+    }
+    if let Some(pid) = input.parent_task_id.clone().filter(|s| !s.is_empty()) {
+        let parent_kind: String = conn
+            .query_row("SELECT task_kind FROM tasks WHERE id = ?1", params![pid], |r| r.get(0))
+            .map_err(|_| AppError::new(ErrorCode::NotFound, "Parent core task not found."))?;
+        if parent_kind != "core" {
+            return Err(AppError::new(
+                ErrorCode::ValidationFailed,
+                "Only Core Tasks can have child daily tasks.",
+            ));
+        }
+        input.task_kind = "child_daily".to_string();
+    }
+    let active_children: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM tasks WHERE parent_task_id = ?1 AND archived = 0",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if active_children > 0 && input.task_kind != "core" {
+        return Err(AppError::new(
+            ErrorCode::ValidationFailed,
+            "Cannot change a Core Task with active child tasks to a non-core task kind.",
         ));
     }
 

@@ -1,0 +1,51 @@
+appId: com.dailycheck.personalhub.desktop
+productName: Daily Check — Personal Hub
+directories:
+  output: Wrap/release
+asar: true
+files:
+  - Wrap/dist/**/*
+  - "!**/*.map"
+  - Frontend/dist/**/*
+  - "!**/*.map"
+  - Dropdowns/**/*.json
+  - Settings/*.json
+  - Custom/policy.json
+  - LICENSE
+  - "!Backend/**"
+  - "!Database/**"
+  - "!Security/**"
+  - "!Setter/**"
+  - "!ErrorHandling/**"
+  - "!AIAgent/**"
+  - "!Roadmap/**"
+  - "!Rubric/**"
+  - "!Analytics/**"
+  - "!Plugins/**"
+  - "!Testing/**"
+  - "!Docs/AI/**"
+  - "!Docs/Dev/**"
+  - "!AgentLogs/**"
+  - "!scripts/**"
+  - "!**/*.db"
+  - "!**/*.key"
+  - "!**/*.pem"
+  - "!**/*.secret"
+extraResources:
+  - from: Wrap/bin
+    to: bin
+    filter:
+      - daily-check-backend*
+      - daily-check-plugin-worker*
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Office
+win:
+  target:
+    - nsis
+mac:
+  target:
+    - dmg
+  category: public.app-category.productivity

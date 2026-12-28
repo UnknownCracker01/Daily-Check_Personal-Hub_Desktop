@@ -270,6 +270,7 @@ pub fn execute_wasm_sandboxed(req: &PluginRunRequest) -> PluginRunResponse {
     let mut config = Config::new();
     config.consume_fuel(true);
     config.wasm_simd(false);
+    config.wasm_relaxed_simd(false);
 
     let engine = match Engine::new(&config) {
         Ok(e) => e,

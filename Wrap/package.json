@@ -1,0 +1,16 @@
+{
+  "name": "@daily-check/wrap",
+  "version": "1.0.0",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dist:dir": "electron-builder --dir"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "electron": "33.4.11",
+    "typescript": "^5.7.2"
+  }
+}
