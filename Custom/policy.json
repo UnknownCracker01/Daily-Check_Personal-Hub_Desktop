@@ -1,0 +1,6 @@
+{
+  "enabled": false,
+  "version": "1.0.0",
+  "status": "disabled_by_default_v1",
+  "reason": "Custom CSS overrides are cleanly scaffolded for future versions and disabled by default in v1 to preserve WCAG contrast guarantees and CSP safety."
+}

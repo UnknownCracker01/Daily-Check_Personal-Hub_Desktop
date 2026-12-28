@@ -1,0 +1,17 @@
+{
+  "theme": "fluent-warm-light",
+  "density": "normal",
+  "week_start": "monday",
+  "working_hours_per_day": 8,
+  "date_format": "YYYY-MM-DD",
+  "default_calendar_view": "weekly",
+  "default_task_view": "list",
+  "default_task_sort": "due_date",
+  "preferred_dashboard_view": "overview",
+  "auto_backup_enabled": true,
+  "auto_backup_interval_days": 7,
+  "auto_backup_ask_first": true,
+  "auto_lock_idle_minutes": 15,
+  "timezone": "UTC",
+  "starter_preset": "OfficeWorker"
+}

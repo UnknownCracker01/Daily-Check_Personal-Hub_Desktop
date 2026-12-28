@@ -1,0 +1,10 @@
+/*
+ * Daily Check — Personal Hub (Desktop Edition)
+ * Future Custom CSS Override Template (DISABLED BY DEFAULT in v1)
+ *
+ * When enabled in a future release, overrides will be strictly scoped to
+ * CSS design tokens so layout accessibility and CSP rules remain intact.
+ */
+:root {
+  /* --accent: #b85d38; */
+}

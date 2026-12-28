@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Daily Check Dropdown Preset Pack",
+  "type": "object",
+  "required": ["preset_id", "display_name", "description", "categories"],
+  "properties": {
+    "preset_id": { "type": "string" },
+    "display_name": { "type": "string" },
+    "description": { "type": "string" },
+    "categories": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["value", "label", "color_token", "sort_order"],
+          "properties": {
+            "value": { "type": "string" },
+            "label": { "type": "string" },
+            "color_token": { "type": "string" },
+            "sort_order": { "type": "integer" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -17,12 +17,10 @@ members = [
 version = "1.0.0"
 edition = "2021"
 license = "MIT"
-authors = ["Daily Check — Personal Hub Contributors"]
 
 [workspace.dependencies]
 argon2 = "0.5.3"
 base64 = "0.22.1"
-bytes = "1.12.2"
 chacha20poly1305 = "0.10.1"
 ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
 hex = "0.4.3"
@@ -43,7 +41,7 @@ tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "sync", "
 unicode-normalization = "0.1.26"
 url = "2.5.9"
 uuid = { version = "1.30.0", features = ["v7", "serde"] }
-wasmtime = "27.0.0"
+wasmtime = { version = "27.0.0", default-features = false, features = ["runtime", "cranelift", "std"] }
 wasm-encoder = "0.219.2"
 zeroize = { version = "1.9.2", features = ["derive"] }
 
@@ -57,7 +55,6 @@ daily-check-rubric = { path = "Rubric" }
 daily-check-analytics = { path = "Analytics" }
 daily-check-plugins = { path = "Plugins" }
 daily-check-ai-agent = { path = "AIAgent" }
-daily-check-backend = { path = "Backend" }
 
 [profile.release]
 opt-level = 3

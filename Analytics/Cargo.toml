@@ -8,8 +8,5 @@ license.workspace = true
 path = "lib.rs"
 
 [dependencies]
-daily-check-error.workspace = true
 jiff.workspace = true
 serde.workspace = true
-serde_json.workspace = true
-uuid.workspace = true

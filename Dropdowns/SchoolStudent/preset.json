@@ -1,0 +1,76 @@
+{
+  "preset_id": "SchoolStudent",
+  "display_name": "School Student",
+  "description": "Designed for middle and high school learners organizing classes, homework, and exams.",
+  "categories": {
+    "area": [
+      { "value": "Math", "label": "Mathematics", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Science", "label": "Science", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Languages", "label": "Languages & Writing", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Social Studies", "label": "History & Civics", "color_token": "chart-4", "sort_order": 4 },
+      { "value": "Activities", "label": "Clubs & Sports", "color_token": "chart-5", "sort_order": 5 }
+    ],
+    "task_type": [
+      { "value": "Homework", "label": "Homework", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Exam Prep", "label": "Exam Prep", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Project", "label": "School Project", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Revision", "label": "Revision", "color_token": "chart-4", "sort_order": 4 },
+      { "value": "Habit", "label": "Daily Study Habit", "color_token": "chart-5", "sort_order": 5 }
+    ],
+    "priority": [
+      { "value": "Critical", "label": "Due Immediately", "color_token": "danger", "sort_order": 1 },
+      { "value": "High", "label": "High", "color_token": "warning", "sort_order": 2 },
+      { "value": "Medium", "label": "Medium", "color_token": "accent", "sort_order": 3 },
+      { "value": "Low", "label": "Low", "color_token": "muted", "sort_order": 4 }
+    ],
+    "status": [
+      { "value": "Not Started", "label": "Not Started", "color_token": "muted", "sort_order": 1 },
+      { "value": "In Progress", "label": "Studying", "color_token": "accent", "sort_order": 2 },
+      { "value": "Blocked", "label": "Need Help", "color_token": "danger", "sort_order": 3 },
+      { "value": "In Review", "label": "Checking Work", "color_token": "warning", "sort_order": 4 },
+      { "value": "Completed", "label": "Done", "color_token": "success", "sort_order": 5 }
+    ],
+    "energy_level": [
+      { "value": "High", "label": "Fresh Mind", "color_token": "warning", "sort_order": 1 },
+      { "value": "Medium", "label": "Steady", "color_token": "accent", "sort_order": 2 },
+      { "value": "Low", "label": "Light Review", "color_token": "muted", "sort_order": 3 }
+    ],
+    "preferred_time": [
+      { "value": "Morning", "label": "Before School", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Midday", "label": "Study Hall", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Afternoon", "label": "After School", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Evening", "label": "Evening Revision", "color_token": "chart-4", "sort_order": 4 }
+    ],
+    "skill_category": [
+      { "value": "STEM", "label": "STEM", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Writing", "label": "Reading & Writing", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Study Skills", "label": "Study Skills", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Arts", "label": "Arts & Creativity", "color_token": "chart-4", "sort_order": 4 },
+      { "value": "Sports", "label": "Athletics", "color_token": "chart-5", "sort_order": 5 }
+    ],
+    "mood": [
+      { "value": "Confident", "label": "Confident", "color_token": "success", "sort_order": 1 },
+      { "value": "Curious", "label": "Curious", "color_token": "accent", "sort_order": 2 },
+      { "value": "Calm", "label": "Calm", "color_token": "chart-2", "sort_order": 3 },
+      { "value": "Busy", "label": "Busy", "color_token": "warning", "sort_order": 4 },
+      { "value": "Tired", "label": "Tired", "color_token": "danger", "sort_order": 5 }
+    ],
+    "learning_activity_type": [
+      { "value": "Class", "label": "Class Lecture", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Practice", "label": "Problem Set", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Reading", "label": "Textbook Reading", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Flashcards", "label": "Flashcards / Quiz", "color_token": "chart-4", "sort_order": 4 }
+    ],
+    "resource_type": [
+      { "value": "Textbook", "label": "Textbook", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Notes", "label": "Class Notes", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Video", "label": "Lesson Video", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Worksheet", "label": "Worksheet", "color_token": "chart-4", "sort_order": 4 }
+    ],
+    "learning_mode": [
+      { "value": "Solo", "label": "Solo Study", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Group", "label": "Study Group", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Tutor", "label": "With Teacher / Tutor", "color_token": "chart-3", "sort_order": 3 }
+    ]
+  }
+}

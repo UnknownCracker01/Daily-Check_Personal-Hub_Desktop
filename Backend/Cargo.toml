@@ -21,6 +21,7 @@ daily-check-roadmap.workspace = true
 daily-check-rubric.workspace = true
 daily-check-security.workspace = true
 daily-check-setter.workspace = true
+hex.workspace = true
 jiff.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

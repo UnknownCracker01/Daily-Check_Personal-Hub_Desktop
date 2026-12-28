@@ -1,0 +1,76 @@
+{
+  "preset_id": "OfficeWorker",
+  "display_name": "Office Worker",
+  "description": "Tailored for product, engineering, operations, and corporate knowledge workers.",
+  "categories": {
+    "area": [
+      { "value": "Work", "label": "Work & Projects", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Meetings", "label": "Meetings & Comms", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Growth", "label": "Career & Growth", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Admin", "label": "Admin & Finance", "color_token": "chart-4", "sort_order": 4 },
+      { "value": "Personal", "label": "Personal & Health", "color_token": "chart-5", "sort_order": 5 }
+    ],
+    "task_type": [
+      { "value": "Deliverable", "label": "Deliverable", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Deep Work", "label": "Deep Work", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Review", "label": "Review / Feedback", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Follow-up", "label": "Follow-up", "color_token": "chart-4", "sort_order": 4 },
+      { "value": "Habit", "label": "Routine / Habit", "color_token": "chart-5", "sort_order": 5 }
+    ],
+    "priority": [
+      { "value": "Critical", "label": "Critical", "color_token": "danger", "sort_order": 1 },
+      { "value": "High", "label": "High", "color_token": "warning", "sort_order": 2 },
+      { "value": "Medium", "label": "Medium", "color_token": "accent", "sort_order": 3 },
+      { "value": "Low", "label": "Low", "color_token": "muted", "sort_order": 4 }
+    ],
+    "status": [
+      { "value": "Not Started", "label": "Not Started", "color_token": "muted", "sort_order": 1 },
+      { "value": "In Progress", "label": "In Progress", "color_token": "accent", "sort_order": 2 },
+      { "value": "Blocked", "label": "Blocked", "color_token": "danger", "sort_order": 3 },
+      { "value": "In Review", "label": "In Review", "color_token": "warning", "sort_order": 4 },
+      { "value": "Completed", "label": "Completed", "color_token": "success", "sort_order": 5 }
+    ],
+    "energy_level": [
+      { "value": "High", "label": "High Focus", "color_token": "warning", "sort_order": 1 },
+      { "value": "Medium", "label": "Steady", "color_token": "accent", "sort_order": 2 },
+      { "value": "Low", "label": "Low Energy", "color_token": "muted", "sort_order": 3 }
+    ],
+    "preferred_time": [
+      { "value": "Morning", "label": "Morning (Deep Work)", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Midday", "label": "Midday", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Afternoon", "label": "Afternoon", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Evening", "label": "Evening Wrap-up", "color_token": "chart-4", "sort_order": 4 }
+    ],
+    "skill_category": [
+      { "value": "Technical", "label": "Technical", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Leadership", "label": "Leadership", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Communication", "label": "Communication", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Strategy", "label": "Strategy & Product", "color_token": "chart-4", "sort_order": 4 },
+      { "value": "Tooling", "label": "Tools & Automation", "color_token": "chart-5", "sort_order": 5 }
+    ],
+    "mood": [
+      { "value": "Energized", "label": "Energized", "color_token": "success", "sort_order": 1 },
+      { "value": "Focused", "label": "Focused", "color_token": "accent", "sort_order": 2 },
+      { "value": "Calm", "label": "Calm", "color_token": "chart-2", "sort_order": 3 },
+      { "value": "Stretched", "label": "Stretched", "color_token": "warning", "sort_order": 4 },
+      { "value": "Drained", "label": "Drained", "color_token": "danger", "sort_order": 5 }
+    ],
+    "learning_activity_type": [
+      { "value": "Course", "label": "Course / Workshop", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Reading", "label": "Reading / Spec Study", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Hands-On", "label": "Hands-On Build", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Mentoring", "label": "Mentoring / Review", "color_token": "chart-4", "sort_order": 4 }
+    ],
+    "resource_type": [
+      { "value": "Book", "label": "Book", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Video", "label": "Video Course", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Docs", "label": "Official Docs", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Project", "label": "Real Project", "color_token": "chart-4", "sort_order": 4 }
+    ],
+    "learning_mode": [
+      { "value": "Solo", "label": "Solo Practice", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Pair", "label": "Pair / Team", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Cohort", "label": "Cohort / Class", "color_token": "chart-3", "sort_order": 3 }
+    ]
+  }
+}

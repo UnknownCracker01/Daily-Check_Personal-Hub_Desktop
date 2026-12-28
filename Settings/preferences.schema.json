@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Daily Check User Preferences Schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "theme": {
+      "type": "string",
+      "enum": [
+        "fluent-warm-light",
+        "fluent-warm-dark",
+        "fluent-cool-paper",
+        "soft-lavender",
+        "high-contrast-ink"
+      ]
+    },
+    "density": { "type": "string", "enum": ["normal", "compact"] },
+    "week_start": { "type": "string", "enum": ["monday", "sunday", "saturday"] },
+    "working_hours_per_day": { "type": "integer", "minimum": 1, "maximum": 16 },
+    "date_format": { "type": "string", "enum": ["YYYY-MM-DD", "DD/MM/YYYY", "MM/DD/YYYY"] },
+    "default_calendar_view": { "type": "string", "enum": ["weekly", "monthly"] },
+    "default_task_view": { "type": "string", "enum": ["list", "cards", "gantt"] },
+    "default_task_sort": { "type": "string", "enum": ["due_date", "priority", "progress", "title", "updated_at"] },
+    "preferred_dashboard_view": { "type": "string", "enum": ["overview", "tasks", "diary", "planners"] },
+    "auto_backup_enabled": { "type": "boolean" },
+    "auto_backup_interval_days": { "type": "integer", "minimum": 1, "maximum": 90 },
+    "auto_backup_ask_first": { "type": "boolean", "const": true },
+    "auto_lock_idle_minutes": { "type": "integer", "minimum": 1, "maximum": 120 },
+    "timezone": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "starter_preset": { "type": "string", "enum": ["OfficeWorker", "SchoolStudent", "CollegeStudent"] }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "require_ask_first_confirmation": true,
+  "engage_write_freeze_during_backup": true,
+  "engage_write_freeze_during_restore": true,
+  "allow_reads_during_write_freeze": true,
+  "default_backup_encryption": "xchacha20-poly1305-chunked-argon2id",
+  "warn_on_plaintext_export": true
+}

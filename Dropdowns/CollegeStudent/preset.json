@@ -1,0 +1,76 @@
+{
+  "preset_id": "CollegeStudent",
+  "display_name": "College Student",
+  "description": "Built for university students balancing coursework, labs, research, and career prep.",
+  "categories": {
+    "area": [
+      { "value": "Coursework", "label": "Coursework & Labs", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Research", "label": "Research & Thesis", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Projects", "label": "Portfolio Projects", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Career", "label": "Internships & Prep", "color_token": "chart-4", "sort_order": 4 },
+      { "value": "Life", "label": "Campus & Wellness", "color_token": "chart-5", "sort_order": 5 }
+    ],
+    "task_type": [
+      { "value": "Assignment", "label": "Assignment", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Lab", "label": "Lab / Experiment", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Exam Prep", "label": "Midterm / Final Prep", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Reading", "label": "Paper Reading", "color_token": "chart-4", "sort_order": 4 },
+      { "value": "Build", "label": "Project Build", "color_token": "chart-5", "sort_order": 5 }
+    ],
+    "priority": [
+      { "value": "Critical", "label": "Critical", "color_token": "danger", "sort_order": 1 },
+      { "value": "High", "label": "High", "color_token": "warning", "sort_order": 2 },
+      { "value": "Medium", "label": "Medium", "color_token": "accent", "sort_order": 3 },
+      { "value": "Low", "label": "Low", "color_token": "muted", "sort_order": 4 }
+    ],
+    "status": [
+      { "value": "Not Started", "label": "Not Started", "color_token": "muted", "sort_order": 1 },
+      { "value": "In Progress", "label": "In Progress", "color_token": "accent", "sort_order": 2 },
+      { "value": "Blocked", "label": "Blocked", "color_token": "danger", "sort_order": 3 },
+      { "value": "In Review", "label": "Proofreading / QA", "color_token": "warning", "sort_order": 4 },
+      { "value": "Completed", "label": "Submitted", "color_token": "success", "sort_order": 5 }
+    ],
+    "energy_level": [
+      { "value": "High", "label": "Deep Focus", "color_token": "warning", "sort_order": 1 },
+      { "value": "Medium", "label": "Steady", "color_token": "accent", "sort_order": 2 },
+      { "value": "Low", "label": "Light Reading", "color_token": "muted", "sort_order": 3 }
+    ],
+    "preferred_time": [
+      { "value": "Morning", "label": "Morning", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Midday", "label": "Between Lectures", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Afternoon", "label": "Afternoon Lab", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Evening", "label": "Evening Study", "color_token": "chart-4", "sort_order": 4 }
+    ],
+    "skill_category": [
+      { "value": "Core Major", "label": "Core Major", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Programming", "label": "Coding & Systems", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Research", "label": "Research Methods", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Communication", "label": "Presentations", "color_token": "chart-4", "sort_order": 4 },
+      { "value": "Career", "label": "Interview Prep", "color_token": "chart-5", "sort_order": 5 }
+    ],
+    "mood": [
+      { "value": "Inspired", "label": "Inspired", "color_token": "success", "sort_order": 1 },
+      { "value": "Focused", "label": "Focused", "color_token": "accent", "sort_order": 2 },
+      { "value": "Balanced", "label": "Balanced", "color_token": "chart-2", "sort_order": 3 },
+      { "value": "Stretched", "label": "Cramming", "color_token": "warning", "sort_order": 4 },
+      { "value": "Exhausted", "label": "Exhausted", "color_token": "danger", "sort_order": 5 }
+    ],
+    "learning_activity_type": [
+      { "value": "Lecture", "label": "Lecture / Seminar", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Paper", "label": "Research Paper", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Hands-On", "label": "Lab / Build", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Mock Interview", "label": "Practice / Drill", "color_token": "chart-4", "sort_order": 4 }
+    ],
+    "resource_type": [
+      { "value": "Paper", "label": "Journal Paper", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Book", "label": "Textbook", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Docs", "label": "Docs / Repo", "color_token": "chart-3", "sort_order": 3 },
+      { "value": "Video", "label": "Recorded Lecture", "color_token": "chart-4", "sort_order": 4 }
+    ],
+    "learning_mode": [
+      { "value": "Solo", "label": "Solo Deep Work", "color_token": "chart-1", "sort_order": 1 },
+      { "value": "Team", "label": "Lab / Team", "color_token": "chart-2", "sort_order": 2 },
+      { "value": "Seminar", "label": "Seminar / Office Hours", "color_token": "chart-3", "sort_order": 3 }
+    ]
+  }
+}
