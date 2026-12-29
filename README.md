@@ -2,6 +2,17 @@
 
 Offline-first, locally encrypted personal productivity, learning, diary, planning, and roadmap workspace built with **React + TypeScript + Vite**, a **hardened Electron wrapper**, and a **Rust MVC core** backed by **SQLCipher (AES-256)**.
 
+## For Users (Download & Install)
+Download the installer for your OS from the project's **GitHub Releases** page (`v1.0.0`) and verify it against `SHA256SUMS.txt`.
+
+| OS | Minimum version | Architecture | Installer |
+|---|---|---|---|
+| Windows | Windows 10 21H2+ | x64 | `.exe` (NSIS) |
+| macOS | macOS 13+ | arm64 (Apple Silicon) / x64 (Intel) | `.dmg` |
+| Linux | Debian 12 / Ubuntu 22.04+ / Fedora 39+ | x64 | `.AppImage` / `.deb` |
+
+Everything runs offline and your data stays encrypted on your device. See `Docs/User/USER_GUIDE.md` for first-run help.
+
 ## Key Principles
 - **100% Offline Bundled**: Zero CDNs, zero remote fonts/scripts, `sourcemap: false`, strict CSP (`connect-src 'none'`).
 - **Private Framed IPC**: Anonymous 4-byte big-endian length-prefixed stdin/stdout pipe between Electron Main and `daily-check-backend` — zero localhost TCP/HTTP ports.
@@ -17,7 +28,7 @@ This repository contains **only** the `Desktop/` edition. Mobile (Android/iOS) a
 ## Exact Workspace Layout
 See [Docs/AI/ARCHITECTURE_MAP.md](Docs/AI/ARCHITECTURE_MAP.md) and [WRAP_MANIFEST.md](WRAP_MANIFEST.md) for the complete layout and shipping manifest.
 
-## Quick Commands
+## For Developers (Build from Source)
 Note: The path may contain spaces — always quote paths in shell commands.
 
 ```bash

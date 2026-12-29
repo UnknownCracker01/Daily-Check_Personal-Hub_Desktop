@@ -7,6 +7,7 @@ use daily_check_error::ErrorCode;
 use daily_check_plugins::{
     check_plugin_grants, run_plugin_out_of_process, verify_plugin_bundle,
 };
+#[cfg(unix)]
 use daily_check_security::crypto::fs_guard::refuse_symlink;
 use daily_check_security::crypto::kdf::{derive_key_argon2id, KdfParams};
 use daily_check_security::crypto::vault::VaultHeader;

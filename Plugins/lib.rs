@@ -210,7 +210,13 @@ pub async fn run_plugin_out_of_process(
 
     let read_fut = async move {
         let mut len_buf = [0u8; 4];
-        stdout.read_exact(&mut len_buf).await?;
+        let first = stdout.read_exact(&mut len_buf).await;
+        if let Err(e) = first {
+            // Worker died before replying (e.g. hard resource-limit abort). The OS reports this
+            // differently on each platform (signal on Unix, NTSTATUS 0xC... on Windows).
+            let status = child.wait().await.ok();
+            return Ok::<_, std::io::Error>(Err((e, status)));
+        }
         let resp_len = u32::from_be_bytes(len_buf) as usize;
         if resp_len > MAX_PLUGIN_IO_BYTES {
             return Err(std::io::Error::new(
@@ -220,11 +226,11 @@ pub async fn run_plugin_out_of_process(
         }
         let mut body = vec![0u8; resp_len];
         stdout.read_exact(&mut body).await?;
-        let status = child.wait().await?;
-        Ok::<(Vec<u8>, std::process::ExitStatus), std::io::Error>((body, status))
+        let _ = child.wait().await?;
+        Ok(Ok(body))
     };
 
-    let (body, _status) = timeout(wall_timeout, read_fut)
+    let body = match timeout(wall_timeout, read_fut)
         .await
         .map_err(|_| {
             AppError::new(
@@ -238,7 +244,21 @@ pub async fn run_plugin_out_of_process(
                 "Plugin worker terminated without a valid response.",
             )
             .with_internal(e.to_string())
-        })?;
+        })? {
+        Ok(body) => body,
+        Err((e, status)) => {
+            let code = if status.map(worker_killed_by_resource_fault).unwrap_or(false) {
+                ErrorCode::PluginMemoryExceeded
+            } else {
+                ErrorCode::PluginExecutionError
+            };
+            return Err(AppError::new(
+                code,
+                "Plugin worker terminated without a valid response.",
+            )
+            .with_internal(e.to_string()));
+        }
+    };
 
     let resp: PluginRunResponse = serde_json::from_slice(&body).map_err(|e| {
         AppError::new(
@@ -260,6 +280,31 @@ pub async fn run_plugin_out_of_process(
             resp.error_message
                 .unwrap_or_else(|| "Plugin execution failed inside sandbox.".to_string()),
         ))
+    }
+}
+
+/// True when the worker was aborted by the OS for a memory/stack fault: killed by a signal on Unix,
+/// or an NTSTATUS error code (0xC0000000..) such as access violation / stack overflow on Windows.
+fn worker_killed_by_resource_fault(status: std::process::ExitStatus) -> bool {
+    match status.code() {
+        None => true,
+        Some(c) => (c as u32) >= 0xC000_0000,
+    }
+}
+
+/// Maps a Wasmtime execution error to a platform-independent code: fuel exhaustion and linear
+/// memory/table growth traps become `MEMORY_OR_FUEL`; everything else stays a plain trap.
+fn classify_wasmtime_error(e: &wasmtime::Error) -> &'static str {
+    if let Some(t) = e.downcast_ref::<wasmtime::Trap>() {
+        if matches!(t, wasmtime::Trap::OutOfFuel) {
+            return "MEMORY_OR_FUEL";
+        }
+    }
+    let msg = format!("{e:?}").to_ascii_lowercase();
+    if msg.contains("fuel") || msg.contains("memory") || msg.contains("resource limit") {
+        "MEMORY_OR_FUEL"
+    } else {
+        "TRAP"
     }
 }
 
@@ -358,7 +403,7 @@ pub fn execute_wasm_sandboxed(req: &PluginRunRequest) -> PluginRunResponse {
         Err(e) => PluginRunResponse {
             ok: false,
             result_value: None,
-            error_code: Some("MEMORY_OR_FUEL".into()),
+            error_code: Some(classify_wasmtime_error(&e).into()),
             error_message: Some(format!("Plugin halted by sandbox limit: {e}")),
         },
     }

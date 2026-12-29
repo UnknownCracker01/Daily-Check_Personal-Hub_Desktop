@@ -182,3 +182,9 @@ Append-only dated log of engineering decisions, architecture notes, phase comple
   - `npm run verify:hygiene`: **PASSED**
   - YAML syntax & least-privilege permission assertions across `ci.yml`, `release.yml`, and `Wrap/electron-builder.yml`: **PASSED**
 - **Stop Point Respected**: Committed Phase 7 locally on `main`; STOPPED before `git push` or tagging `v1.0.0` (`Docs/Dev/personal-hub-backup-desktop-v3.json` left untracked).
+
+## 2026-12-29 — Windows CI Fix: Plugin Memory/Fuel Error Mapping
+- **Fix (`Plugins/lib.rs`)**: Fuel/memory limit traps are now classified from the typed Wasmtime error (`Trap::OutOfFuel` + limiter messages) instead of a blanket mapping. A worker that dies before replying from an OS resource fault (Unix signal or Windows NTSTATUS `0xC...` exit code) now maps to `PluginMemoryExceeded` on all 3 OSes. Test assertion and 32 MiB / fuel caps unchanged. Not reproducible on Linux (passed before and after); Windows verification is pending the next CI run.
+- **Test hygiene**: `refuse_symlink` import in `Testing/Security/security_test.rs` gated with `#[cfg(unix)]` (only used in a Unix block).
+- **README.md**: Added "For Users (Download & Install)" with v1.0.0 OS/spec table above "For Developers (Build from Source)".
+- **Verification**: `npm run test:rust` PASSED; `npm run verify:hygiene` PASSED.
