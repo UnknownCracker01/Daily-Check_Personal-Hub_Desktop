@@ -1,0 +1,487 @@
+name: Cross-Platform Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag to verify/publish (e.g., v1.0.0). Leave empty to derive v<version> from package.json."
+        required: false
+        default: ""
+        type: string
+      publish_draft:
+        description: "Create or update a Draft GitHub Release after checksum verification"
+        required: false
+        default: true
+        type: boolean
+
+# Top-level zero permissions; grant contents: write ONLY on final publish-release job.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Verify version sync across package.json, Frontend, Wrap, Cargo.toml & git tag
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_REF: ${{ github.ref }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" && "$GH_REF" == refs/tags/* ]]; then
+            TAG_NAME="${GH_REF#refs/tags/}"
+            node scripts/verify-version.mjs --require-tag --tag "$TAG_NAME"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            node scripts/verify-version.mjs --require-tag --tag "$INPUT_TAG"
+          else
+            node scripts/verify-version.mjs
+          fi
+
+      - name: Install Linux SQLCipher build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+
+      - name: Configure Windows OpenSSL for SQLCipher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidates = @(
+            "C:\Program Files\OpenSSL",
+            "C:\Program Files\OpenSSL-Win64",
+            "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
+          )
+          $opensslDir = $null
+          foreach ($dir in $candidates) {
+            if ($dir -and (Test-Path (Join-Path $dir "include\openssl"))) {
+              $opensslDir = $dir
+              break
+            }
+          }
+          if (-not $opensslDir) {
+            choco install openssl --no-progress -y
+            $opensslDir = "C:\Program Files\OpenSSL-Win64"
+          }
+          $libDir = Join-Path $opensslDir "lib"
+          $directLib = Join-Path $libDir "libcrypto.lib"
+          if (-not (Test-Path $directLib)) {
+            $vcMdLib = Join-Path $libDir "VC\x64\MD\libcrypto.lib"
+            $vcLib = Join-Path $libDir "VC\libcrypto64MD.lib"
+            if (Test-Path $vcMdLib) {
+              Copy-Item -Force $vcMdLib $directLib
+            } elseif (Test-Path $vcLib) {
+              Copy-Item -Force $vcLib $directLib
+            }
+          }
+          if (-not (Test-Path $directLib)) {
+            throw "libcrypto.lib not found under $opensslDir"
+          }
+          "OPENSSL_DIR=$opensslDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $binDir = Join-Path $opensslDir "bin"
+          if (Test-Path $binDir) {
+            $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Ensure stable Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-verify-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Fetch locked Rust crates
+        run: cargo fetch --locked
+
+      - name: Install locked npm workspace dependencies
+        run: npm ci
+
+      - name: Build Rust release binaries
+        run: npm run build:rust
+
+      - name: Run Rust workspace unit & integration tests
+        run: npm run test:rust
+
+      - name: Run strict TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build production Frontend & Wrap
+        run: npm run build
+
+      - name: Run Vitest UI, security & E2E pipe tests
+        run: npm run test:ui
+
+      - name: Run hygiene & offline bundle verification
+        run: npm run verify:hygiene
+
+  build-installers:
+    name: Build Installer (${{ matrix.label }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            runner: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            builder_args: "--win nsis --x64"
+          - label: macos-arm64
+            runner: macos-latest
+            rust_target: aarch64-apple-darwin
+            builder_args: "--mac dmg --arm64"
+          - label: macos-x64
+            runner: macos-latest
+            rust_target: x86_64-apple-darwin
+            builder_args: "--mac dmg --x64"
+          - label: linux-x64
+            runner: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            builder_args: "--linux AppImage deb --x64"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Linux packaging & SQLCipher prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libfuse2 fakeroot dpkg
+
+      - name: Configure Windows OpenSSL for SQLCipher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidates = @(
+            "C:\Program Files\OpenSSL",
+            "C:\Program Files\OpenSSL-Win64",
+            "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
+          )
+          $opensslDir = $null
+          foreach ($dir in $candidates) {
+            if ($dir -and (Test-Path (Join-Path $dir "include\openssl"))) {
+              $opensslDir = $dir
+              break
+            }
+          }
+          if (-not $opensslDir) {
+            choco install openssl --no-progress -y
+            $opensslDir = "C:\Program Files\OpenSSL-Win64"
+          }
+          $libDir = Join-Path $opensslDir "lib"
+          $directLib = Join-Path $libDir "libcrypto.lib"
+          if (-not (Test-Path $directLib)) {
+            $vcMdLib = Join-Path $libDir "VC\x64\MD\libcrypto.lib"
+            $vcLib = Join-Path $libDir "VC\libcrypto64MD.lib"
+            if (Test-Path $vcMdLib) {
+              Copy-Item -Force $vcMdLib $directLib
+            } elseif (Test-Path $vcLib) {
+              Copy-Item -Force $vcLib $directLib
+            }
+          }
+          if (-not (Test-Path $directLib)) {
+            throw "libcrypto.lib not found under $opensslDir"
+          }
+          "OPENSSL_DIR=$opensslDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $binDir = Join-Path $opensslDir "bin"
+          if (Test-Path $binDir) {
+            $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Setup Rust toolchain & target (${{ matrix.rust_target }})
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add "$RUST_TARGET"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and release target (${{ matrix.rust_target }})
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-${{ matrix.rust_target }}-cargo-rel-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.rust_target }}-cargo-rel-
+            ${{ runner.os }}-cargo-
+
+      - name: Fetch locked Rust crates
+        run: cargo fetch --locked
+
+      - name: Build native Rust release binaries (`daily-check-backend`, `daily-check-plugin-worker`)
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.rust_target }}
+        run: npm run build:rust
+
+      - name: Verify macOS Mach-O binary architecture
+        if: runner.os == 'macOS'
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          file Wrap/bin/daily-check-backend Wrap/bin/daily-check-plugin-worker
+          if [[ "$RUST_TARGET" == "x86_64-apple-darwin" ]]; then
+            file Wrap/bin/daily-check-backend | grep -q "x86_64"
+            file Wrap/bin/daily-check-plugin-worker | grep -q "x86_64"
+          else
+            file Wrap/bin/daily-check-backend | grep -q "arm64"
+            file Wrap/bin/daily-check-plugin-worker | grep -q "arm64"
+          fi
+
+      - name: Install locked npm workspace dependencies
+        run: npm ci
+
+      - name: "Bundle Frontend (sourcemap: false) & Wrap"
+        run: npm run build
+
+      - name: Verify bundle hygiene before installer packaging
+        run: npm run verify:hygiene
+
+      - name: Install pinned packaging tools (`electron-builder` & `@electron/fuses`)
+        run: npm install --no-save --no-audit --no-fund electron-builder@25.1.8 @electron/fuses@1.8.0
+
+      - name: Package installer with Electron Fuses (`Wrap/fuses.config.cjs`) & optional OS signing
+        shell: bash
+        env:
+          BUILDER_ARGS: ${{ matrix.builder_args }}
+          RUNNER_OS: ${{ runner.os }}
+          OPT_WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          OPT_WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          OPT_MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          OPT_MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          OPT_APPLE_ID: ${{ secrets.APPLE_ID }}
+          OPT_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          OPT_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+
+          # Default to graceful unsigned packaging until signing certificates are added to GitHub Secrets.
+          export CSC_IDENTITY_AUTO_DISCOVERY="false"
+
+          if [[ "$RUNNER_OS" == "Windows" && -n "$OPT_WIN_CSC_LINK" ]]; then
+            echo "Windows code-signing certificate detected; enabling Authenticode signing."
+            export WIN_CSC_LINK="$OPT_WIN_CSC_LINK"
+            export WIN_CSC_KEY_PASSWORD="$OPT_WIN_CSC_KEY_PASSWORD"
+            export CSC_IDENTITY_AUTO_DISCOVERY="true"
+          elif [[ "$RUNNER_OS" == "macOS" && -n "$OPT_MAC_CSC_LINK" ]]; then
+            echo "macOS Developer ID certificate detected; enabling macOS signing."
+            export CSC_LINK="$OPT_MAC_CSC_LINK"
+            export CSC_KEY_PASSWORD="$OPT_MAC_CSC_KEY_PASSWORD"
+            export CSC_IDENTITY_AUTO_DISCOVERY="true"
+            if [[ -n "$OPT_APPLE_ID" && -n "$OPT_APPLE_APP_SPECIFIC_PASSWORD" && -n "$OPT_APPLE_TEAM_ID" ]]; then
+              echo "Apple notarization credentials detected; enabling notarization."
+              export APPLE_ID="$OPT_APPLE_ID"
+              export APPLE_APP_SPECIFIC_PASSWORD="$OPT_APPLE_APP_SPECIFIC_PASSWORD"
+              export APPLE_TEAM_ID="$OPT_APPLE_TEAM_ID"
+            else
+              echo "Apple notarization secrets not set; proceeding with signed un-notarized build."
+            fi
+          else
+            echo "No OS code-signing secrets configured for $RUNNER_OS; building unsigned installer cleanly."
+          fi
+
+          # shellcheck disable=SC2086
+          npx electron-builder --config Wrap/electron-builder.yml $BUILDER_ARGS --publish never
+
+      - name: Upload packaged installer artifacts (${{ matrix.label }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.label }}
+          path: |
+            Wrap/release/*.exe
+            Wrap/release/*.dmg
+            Wrap/release/*.AppImage
+            Wrap/release/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Checksums & Draft GitHub Release
+    needs: build-installers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Download all cross-platform installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Assert complete cross-platform installer set
+        run: |
+          set -euo pipefail
+          ls -lh release-assets/
+          exe_count=$(find release-assets -maxdepth 1 -type f -name "*.exe" | wc -l)
+          dmg_count=$(find release-assets -maxdepth 1 -type f -name "*.dmg" | wc -l)
+          appimage_count=$(find release-assets -maxdepth 1 -type f -name "*.AppImage" | wc -l)
+          deb_count=$(find release-assets -maxdepth 1 -type f -name "*.deb" | wc -l)
+          test "$exe_count" -eq 1 || { echo "Expected 1 Windows .exe installer, found $exe_count"; exit 1; }
+          test "$dmg_count" -eq 2 || { echo "Expected 2 macOS .dmg installers (arm64 + x64), found $dmg_count"; exit 1; }
+          test "$appimage_count" -eq 1 || { echo "Expected 1 Linux .AppImage, found $appimage_count"; exit 1; }
+          test "$deb_count" -eq 1 || { echo "Expected 1 Linux .deb package, found $deb_count"; exit 1; }
+
+      - name: Generate and verify SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          node scripts/generate-checksums.mjs release-assets
+          node scripts/generate-checksums.mjs --verify release-assets
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+
+      - name: Upload unified release bundle + SHA256SUMS.txt workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-check-release-bundle
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create or update Draft GitHub Release
+        if: github.event_name == 'push' || inputs.publish_draft == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          GH_REF: ${{ github.ref }}
+          TARGET_COMMITISH: ${{ github.sha }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [[ "$EVENT_NAME" == "push" && "$GH_REF" == refs/tags/* ]]; then
+            RELEASE_TAG="${GH_REF#refs/tags/}"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            RELEASE_TAG="$INPUT_TAG"
+          else
+            RELEASE_TAG="v${PKG_VERSION}"
+          fi
+
+          node scripts/verify-version.mjs --require-tag --tag "$RELEASE_TAG"
+
+          NOTES_FILE="$(mktemp)"
+          {
+            echo "## Daily Check — Personal Hub (Desktop Edition) ${RELEASE_TAG}"
+            echo ""
+            echo "100% offline-first, SQLCipher-encrypted desktop workspace for Windows, macOS, and Linux."
+            echo ""
+            echo "### Cross-Platform Installers"
+            echo "- **Windows (x64)**: NSIS \`.exe\` installer"
+            echo "- **macOS (Apple Silicon \`arm64\` & Intel \`x64\`)**: \`.dmg\` disk images"
+            echo "- **Linux (x64)**: \`.AppImage\` and Debian/Ubuntu \`.deb\` packages"
+            echo ""
+            echo "### SHA-256 Checksums (\`SHA256SUMS.txt\`)"
+            echo "\`\`\`text"
+            cat release-assets/SHA256SUMS.txt
+            echo "\`\`\`"
+            echo ""
+            echo "#### Verify Download Integrity"
+            echo "- **Linux**: \`sha256sum -c SHA256SUMS.txt --ignore-missing\`"
+            echo "- **macOS**: \`shasum -a 256 -c SHA256SUMS.txt --ignore-missing\`"
+            echo "- **Windows (PowerShell)**: \`Get-FileHash .\\Daily-Check-Personal-Hub-*.exe -Algorithm SHA256\`"
+          } > "$NOTES_FILE"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')"
+            if [[ "$IS_DRAFT" != "true" ]]; then
+              echo "Refusing to overwrite already-published GitHub Release ${RELEASE_TAG}."
+              rm -f "$NOTES_FILE"
+              exit 1
+            fi
+            echo "Updating existing Draft GitHub Release ${RELEASE_TAG}..."
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+            gh release edit "$RELEASE_TAG" \
+              --draft \
+              --title "Daily Check — Personal Hub ${RELEASE_TAG}" \
+              --notes-file "$NOTES_FILE"
+          else
+            echo "Creating new Draft GitHub Release ${RELEASE_TAG}..."
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --draft \
+              --target "$TARGET_COMMITISH" \
+              --title "Daily Check — Personal Hub ${RELEASE_TAG}" \
+              --notes-file "$NOTES_FILE"
+          fi
+
+          rm -f "$NOTES_FILE"
+          echo "Draft GitHub Release ${RELEASE_TAG} is ready for manual review and publishing."

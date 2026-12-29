@@ -1,5 +1,8 @@
 appId: com.dailycheck.personalhub.desktop
 productName: Daily Check — Personal Hub
+electronVersion: "33.4.11"
+artifactName: "Daily-Check-Personal-Hub-${version}-${os}-${arch}.${ext}"
+afterPack: scripts/apply-fuses.cjs
 directories:
   output: Wrap/release
 asar: true
@@ -12,6 +15,7 @@ files:
   - Settings/*.json
   - Custom/policy.json
   - LICENSE
+  - "!.github/**"
   - "!Backend/**"
   - "!Database/**"
   - "!Security/**"
@@ -38,15 +42,35 @@ extraResources:
     filter:
       - daily-check-backend*
       - daily-check-plugin-worker*
+      - libcrypto*.dll
+  - from: Dropdowns
+    to: Dropdowns
+    filter:
+      - "**/*.json"
+  - from: Settings
+    to: Settings
+    filter:
+      - "*.json"
+  - from: Custom
+    to: Custom
+    filter:
+      - policy.json
 linux:
   target:
     - AppImage
     - deb
   category: Office
+  maintainer: "Daily Check Contributors <maintainers@dailycheck.local>"
+  synopsis: "Offline-first encrypted Personal Hub desktop workspace"
 win:
   target:
     - nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
 mac:
   target:
     - dmg
   category: public.app-category.productivity
+  hardenedRuntime: true
+  gatekeeperAssess: false

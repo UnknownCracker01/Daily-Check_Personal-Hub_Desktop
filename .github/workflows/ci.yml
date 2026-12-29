@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "release/*"
+  pull_request:
+    branches:
+      - main
+      - "release/*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  verify-matrix:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Linux SQLCipher build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+
+      - name: Configure Windows OpenSSL for SQLCipher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidates = @(
+            "C:\Program Files\OpenSSL",
+            "C:\Program Files\OpenSSL-Win64",
+            "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
+          )
+          $opensslDir = $null
+          foreach ($dir in $candidates) {
+            if ($dir -and (Test-Path (Join-Path $dir "include\openssl"))) {
+              $opensslDir = $dir
+              break
+            }
+          }
+          if (-not $opensslDir) {
+            choco install openssl --no-progress -y
+            $opensslDir = "C:\Program Files\OpenSSL-Win64"
+          }
+          $libDir = Join-Path $opensslDir "lib"
+          $directLib = Join-Path $libDir "libcrypto.lib"
+          if (-not (Test-Path $directLib)) {
+            $vcMdLib = Join-Path $libDir "VC\x64\MD\libcrypto.lib"
+            $vcLib = Join-Path $libDir "VC\libcrypto64MD.lib"
+            if (Test-Path $vcMdLib) {
+              Copy-Item -Force $vcMdLib $directLib
+            } elseif (Test-Path $vcLib) {
+              Copy-Item -Force $vcLib $directLib
+            }
+          }
+          if (-not (Test-Path $directLib)) {
+            throw "libcrypto.lib not found under $opensslDir"
+          }
+          "OPENSSL_DIR=$opensslDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $binDir = Join-Path $opensslDir "bin"
+          if (Test-Path $binDir) {
+            $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          Write-Host "Configured OPENSSL_DIR=$opensslDir"
+
+      - name: Ensure stable Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-ci-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-ci-
+
+      - name: Fetch locked Rust crates
+        run: cargo fetch --locked
+
+      - name: Install locked npm workspace dependencies
+        run: npm ci
+
+      - name: Verify manifest version alignment
+        run: npm run verify:version
+
+      - name: Build Rust release workspace & sync binaries
+        run: npm run build:rust
+
+      - name: Run Rust workspace unit & integration suites
+        run: npm run test:rust
+
+      - name: Run strict TypeScript typecheck (Frontend & Wrap)
+        run: npm run typecheck
+
+      - name: Build production Frontend & Wrap (zero sourcemaps)
+        run: npm run build
+
+      - name: Run Vitest UI, security & E2E pipe suites
+        run: npm run test:ui
+
+      - name: Verify offline bundle, zero sourcemaps, zero CDNs & manifest hygiene
+        run: npm run verify:hygiene

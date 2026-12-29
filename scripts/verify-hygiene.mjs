@@ -71,7 +71,7 @@ check(protoSrc.includes("connect-src 'none'"), "Missing connect-src 'none' in Wr
 
 // 5. WRAP_MANIFEST.md exclusions reflected in Wrap/electron-builder.yml
 const builderYml = fs.readFileSync(path.join(root, 'Wrap', 'electron-builder.yml'), 'utf8');
-for (const excl of ['!Backend/**', '!Database/**', '!Security/**', '!Storage/**', '!Testing/**', '!Docs/AI/**', '!AgentLogs/**', '!**/*.map']) {
+for (const excl of ['!.github/**', '!Backend/**', '!Database/**', '!Security/**', '!Storage/**', '!Testing/**', '!Docs/AI/**', '!AgentLogs/**', '!scripts/**', '!**/*.map']) {
   check(builderYml.includes(excl), `electron-builder.yml missing exclusion: ${excl}`);
 }
 

@@ -6,7 +6,7 @@ This document is the authoritative contract between the build pipeline and `Wrap
 |---|---|---|
 | `Wrap/dist/**` (excl. `*.map`) | **SHIPS** | Hardened Electron main, preload, IPC bridge, protocol handler, auto-lock, recovery slots |
 | `Frontend/dist/**` (excl. `*.map`) | **SHIPS** | 100% locally bundled React/Vite production UI, CSS themes, Lucide icons, Recharts, local SVGs & user images |
-| `Wrap/bin/daily-check-backend` (`.exe` on Win) | **SHIPS** | Compiled release Rust MVC + SQLCipher + Security + Setter + AIAgent + Roadmap + Rubric + Analytics binary |
+| `Wrap/bin/daily-check-backend` (`.exe` + `libcrypto*.dll` on Win) | **SHIPS** | Compiled release Rust MVC + SQLCipher + Security + Setter + Storage + AIAgent + Roadmap + Rubric + Analytics binary |
 | `Wrap/bin/daily-check-plugin-worker` (`.exe` on Win) | **SHIPS** | Isolated out-of-process zero-WASI Wasmtime plugin execution worker |
 | `Dropdowns/**/*.json` | **SHIPS** | Externalized preset option lists (`OfficeWorker`, `SchoolStudent`, `CollegeStudent`) and schema |
 | `Settings/*.json` | **SHIPS** | Default preferences, preferences schema, AI provider model catalog (`ai_providers.json`), and write-freeze policy configuration |
@@ -30,6 +30,7 @@ This document is the authoritative contract between the build pipeline and `Wrap
 | `Docs/Dev/` | **DEV-ONLY** | Developer contribution documentation |
 | `Docs/User/` | **DEV-ONLY** | Shipped separately or bundled as optional offline docs (not required inside app.asar runtime) |
 | `AgentLogs/` | **DEV-ONLY** | Append-only engineering & decision log |
-| `scripts/` | **DEV-ONLY** | Build/hygiene verification scripts |
+| `scripts/` | **DEV-ONLY** | Build, version-sync, Electron Fuses, checksum, and hygiene verification scripts |
+| `.github/` | **DEV-ONLY** | GitHub Actions CI & cross-platform release workflow definitions (`ci.yml`, `release.yml`) |
 | `.git/`, `node_modules/`, `target/` | **DEV-ONLY** | VCS metadata, build dependencies, compiler intermediates |
 | `*.map`, `*.db`, `*.db-wal`, `*.db-shm`, `*.key`, `*.pem`, `*.secret`, `.env*` | **NEVER SHIP** | Sourcemaps, user databases, keys, secrets, environment files |

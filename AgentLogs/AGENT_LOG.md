@@ -154,3 +154,31 @@ Append-only dated log of engineering decisions, architecture notes, phase comple
   - `npm run verify:hygiene`: **PASSED**
   - Release binaries compiled cleanly (`target/release/` in 30.9s) and atomically synced to `Wrap/bin/` (avoiding Linux `ETXTBSY` from a running instance).
 - **Stop Point**: Committed locally on `main`; NOT pushed (`Docs/Dev/personal-hub-backup-desktop-v3.json` left untracked).
+
+## 2026-12-29 — Phase 7: GitHub Actions CI/CD & Cross-Platform Release Pipeline
+- **1. Cross-Platform CI Workflow (`.github/workflows/ci.yml`)**:
+  - Least-privilege read-only permissions (`permissions: { contents: read }`) and `persist-credentials: false` on `actions/checkout@v4`.
+  - Triggers on `push` and `pull_request` to `main` and `release/*` across `ubuntu-latest`, `windows-latest`, and `macos-latest`.
+  - Configures SQLCipher native prerequisites per OS (Ubuntu `pkg-config` + `libssl-dev`; Windows `OPENSSL_DIR` + `libcrypto.lib`/`PATH` discovery; macOS native Apple `CommonCrypto`/`Security.framework`), runs `cargo fetch --locked`, `npm ci`, `npm run verify:version`, `npm run build:rust`, `npm run test:rust`, `npm run typecheck`, `npm run build`, `npm run test:ui`, and `npm run verify:hygiene`.
+  - Pinned all GitHub Actions consistently to official `actions/*@v4` with zero third-party Marketplace actions.
+- **2. Cross-Platform Release Workflow (`.github/workflows/release.yml`)**:
+  - Top-level `permissions: {}` with `contents: read` on `verify` and `build-installers` and `contents: write` granted **only** on `publish-release`.
+  - Triggers on `v*` tags (e.g., `v1.0.0`) and manual `workflow_dispatch`.
+  - `verify`: Full 3-OS CI suite + strict version/tag alignment (`scripts/verify-version.mjs --require-tag`).
+  - `build-installers`: Builds native release Rust binaries (`daily-check-backend`, `daily-check-plugin-worker`), verifies macOS Mach-O architectures (`arm64` & `x86_64`), bundles `Frontend/` (`sourcemap: false`) & `Wrap/`, enforces Electron Fuses (`Wrap/fuses.config.cjs` via `scripts/apply-fuses.cjs`), and packages installers via `Wrap/electron-builder.yml` (`windows-x64` NSIS `.exe`, `macos-arm64` `.dmg`, `macos-x64` `.dmg`, `linux-x64` `.AppImage` & `.deb`) with optional/graceful OS code-signing & notarization fallbacks (`CSC_IDENTITY_AUTO_DISCOVERY=false` when secrets are absent).
+  - `publish-release`: Collects all 5 installers, generates & dual-verifies `SHA256SUMS.txt`, uploads a unified release bundle workflow artifact, and creates/updates a **Draft GitHub Release** via `gh release` for manual developer review.
+- **3. Packaging, Version-Sync & Checksum Tooling (`scripts/`, `Wrap/`, `package.json`)**:
+  - Added `scripts/verify-version.mjs` (`npm run verify:version`), `scripts/generate-checksums.mjs` (`npm run checksums:generate` & `npm run checksums:verify`), and `scripts/apply-fuses.cjs` (`afterPack` hook applying `Wrap/fuses.config.cjs`).
+  - Updated `scripts/build-rust.mjs` & `scripts/test-rust.mjs` for cross-platform `path.delimiter`, optional `CARGO_BUILD_TARGET`, atomic binary copy, and Windows `libcrypto*.dll` bundling; updated `Testing/Integration/ipc_e2e.test.ts` for Windows `.exe` detection.
+  - Updated `Wrap/src/main.ts` (`process.resourcesPath` packaged binary/config lookup without passing `app.asar` as `cwd`) and `Wrap/electron-builder.yml` (`electronVersion`, collision-free `artifactName`, `afterPack`, `!.github/**`, `extraResources`, Linux `.deb` maintainer, macOS `hardenedRuntime`).
+- **4. Manifest & Developer Documentation**:
+  - Updated `WRAP_MANIFEST.md` (marking `.github/` as `DEV-ONLY` and syncing `scripts/verify-hygiene.mjs` to enforce `!.github/**` & `!scripts/**` parity).
+  - Added `Docs/Dev/RELEASE_AND_SIGNING.md` and updated `Docs/Dev/DEVELOPER_SETUP.md`.
+- **5. Verification**:
+  - `npm run verify:version` (including `--tag v1.0.0 --require-tag`): **PASSED**
+  - `npm run typecheck`, `npm run build`, `npm run build:rust`: **PASSED**
+  - `npm run test:ui`: **4/4 files, 22/22 tests passed**
+  - `npm run test:rust`: **25/25 integration tests passed**
+  - `npm run verify:hygiene`: **PASSED**
+  - YAML syntax & least-privilege permission assertions across `ci.yml`, `release.yml`, and `Wrap/electron-builder.yml`: **PASSED**
+- **Stop Point Respected**: Committed Phase 7 locally on `main`; STOPPED before `git push` or tagging `v1.0.0` (`Docs/Dev/personal-hub-backup-desktop-v3.json` left untracked).

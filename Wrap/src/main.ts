@@ -62,16 +62,24 @@ function assertTrustedSender(event: Electron.IpcMainInvokeEvent): { origin: stri
   return { origin, isMainFrame };
 }
 
+function resolveBinDir(): string {
+  if (app?.isPackaged && process.resourcesPath) {
+    const packagedBin = path.join(process.resourcesPath, 'bin');
+    if (fs.existsSync(packagedBin)) {
+      return packagedBin;
+    }
+  }
+  return path.resolve(__dirname, '..', 'bin');
+}
+
 function resolveBackendBin(): string {
   const ext = process.platform === 'win32' ? '.exe' : '';
-  const binDir = path.resolve(__dirname, '..', 'bin');
-  return path.join(binDir, `daily-check-backend${ext}`);
+  return path.join(resolveBinDir(), `daily-check-backend${ext}`);
 }
 
 function resolvePluginWorkerBin(): string {
   const ext = process.platform === 'win32' ? '.exe' : '';
-  const binDir = path.resolve(__dirname, '..', 'bin');
-  return path.join(binDir, `daily-check-plugin-worker${ext}`);
+  return path.join(resolveBinDir(), `daily-check-plugin-worker${ext}`);
 }
 
 function lockWorkspace(): void {
@@ -135,7 +143,12 @@ if (app) {
     recordBootAttempt(dataDir);
 
     const desktopRoot = path.resolve(__dirname, '..', '..');
-    const backendCwd = fs.existsSync(path.join(desktopRoot, 'Custom')) ? desktopRoot : undefined;
+    const backendCwd =
+      !app.isPackaged && !desktopRoot.includes('.asar') && fs.existsSync(path.join(desktopRoot, 'Custom'))
+        ? desktopRoot
+        : process.resourcesPath && fs.existsSync(path.join(process.resourcesPath, 'Settings'))
+          ? process.resourcesPath
+          : undefined;
     bridge = new FramedIpcBridge(resolveBackendBin(), dataDir, resolvePluginWorkerBin(), backendCwd);
     bridge.start();
 

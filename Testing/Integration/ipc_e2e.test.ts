@@ -5,8 +5,9 @@ import path from 'node:path';
 import { FramedIpcBridge, TRUSTED_APP_ORIGIN } from '../../Wrap/src/ipcBridge';
 
 const targetDir = process.env.CARGO_TARGET_DIR ?? path.join(process.cwd(), 'target');
-const releaseBin = path.join(targetDir, 'release', 'daily-check-backend');
-const debugBin = path.join(targetDir, 'debug', 'daily-check-backend');
+const ext = process.platform === 'win32' ? '.exe' : '';
+const releaseBin = path.join(targetDir, 'release', `daily-check-backend${ext}`);
+const debugBin = path.join(targetDir, 'debug', `daily-check-backend${ext}`);
 const backendBin = fs.existsSync(releaseBin) ? releaseBin : fs.existsSync(debugBin) ? debugBin : '';
 
 describe('Electron FramedIpcBridge <-> Real Rust daily-check-backend E2E', () => {

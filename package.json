@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "description": "Daily Check — Personal Hub (Desktop Edition)",
+  "license": "MIT",
+  "author": "Daily Check Contributors <maintainers@dailycheck.local>",
+  "homepage": "https://github.com/UnknownCracker01/Daily-Check_Personal-Hub_Desktop",
+  "main": "Wrap/dist/main.js",
   "workspaces": [
     "Frontend",
     "Wrap"
@@ -18,7 +22,10 @@
     "test": "npm run test:rust && npm run test:ui",
     "test:rust": "node scripts/test-rust.mjs",
     "test:ui": "vitest run",
-    "verify:hygiene": "node scripts/verify-hygiene.mjs"
+    "verify:hygiene": "node scripts/verify-hygiene.mjs",
+    "verify:version": "node scripts/verify-version.mjs",
+    "checksums:generate": "node scripts/generate-checksums.mjs",
+    "checksums:verify": "node scripts/generate-checksums.mjs --verify"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

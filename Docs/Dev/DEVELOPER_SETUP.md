@@ -14,5 +14,8 @@ npm run test:rust
 npm run typecheck
 npm run test:ui
 npm run build
+npm run verify:version
 npm run verify:hygiene
 ```
+
+See `Docs/Dev/RELEASE_AND_SIGNING.md` for GitHub Actions CI/CD, cross-platform installer packaging, checksum verification, and optional OS code-signing secrets.
