@@ -10,6 +10,38 @@ You do **not** need Rust, Node.js, or terminal commands to use **Daily Check —
 2. Download the installer for your operating system and verify it against `SHA256SUMS.txt`.
 3. Run the installer, create your encrypted local profile, and save your one-time Base32 Recovery Key somewhere safe offline.
 
+## How to Download & Run
+
+Go to the **Releases** page on GitHub and download the installer for your OS.
+
+### Windows (`x64`)
+1. Download `Daily-Check-Personal-Hub-1.0.0-win-x64.exe`.
+2. Double-click the `.exe` to install, then launch **Daily Check — Personal Hub** from your Start Menu or Desktop.
+3. **If you see "Windows protected your PC" (SmartScreen):**
+   - Click **More info** → **Run anyway**. *(This pre-release is unsigned; the warning is normal.)*
+
+### Linux (`x64` — Fedora, Ubuntu, Debian, etc.)
+* **Option 1 — `.AppImage` (works on Fedora, Ubuntu, and most distros):**
+  1. Download `Daily-Check-Personal-Hub-1.0.0-linux-x86_64.AppImage`.
+  2. Right-click the file → **Properties** → enable **Executable as Program** (or run `chmod +x Daily-Check-Personal-Hub-*.AppImage`).
+  3. Double-click to run! *(Tip: Use **Gear Lever** on Fedora/GNOME to add it to your app menu with one click.)*
+* **Option 2 — `.deb` (Ubuntu / Debian only):**
+  1. Download `Daily-Check-Personal-Hub-1.0.0-linux-amd64.deb`.
+  2. Run `sudo apt install ./Daily-Check-Personal-Hub-1.0.0-linux-amd64.deb` and launch from your app menu.
+* **If `.AppImage` won't open (`libfuse.so.2` error):**
+  - On Fedora: `sudo dnf install fuse fuse-libs`
+  - On Ubuntu 22.04+: `sudo apt install libfuse2`
+  - Or launch without FUSE: `./Daily-Check-Personal-Hub-1.0.0-linux-x86_64.AppImage --appimage-extract-and-run`
+
+### macOS (`arm64` / `x64`)
+*(Temporarily paused for this pre-release due to GitHub runner capacity.)*
+Once available: open the `.dmg`, drag **Daily Check** to **Applications**, and launch. If macOS says the app is from an unidentified developer, **right-click → Open → Open**.
+
+### Optional: Verify Your Download (`SHA256SUMS.txt`)
+To confirm your installer wasn't corrupted or altered during download, download `SHA256SUMS.txt` into the same folder as your installer and run:
+- **Linux:** `sha256sum -c SHA256SUMS.txt --ignore-missing` (expect `OK`)
+- **Windows (PowerShell):** `Get-FileHash .\Daily-Check-Personal-Hub-1.0.0-win-x64.exe -Algorithm SHA256` (compare the printed hash to `SHA256SUMS.txt`)
+
 | OS | Minimum Version | Architecture | Installer | Status (`v1.0.0` Pre-release) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Windows** | Windows 10 21H2+ | `x64` | `.exe` (NSIS) | Available |
