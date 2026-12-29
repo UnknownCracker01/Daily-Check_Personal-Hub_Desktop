@@ -41,7 +41,8 @@ jobs:
         os:
           - ubuntu-latest
           - windows-latest
-          - macos-latest
+          # TODO: re-enable once GitHub hosted macOS arm64 runner capacity recovers
+          # - macos-latest
 
     steps:
       - name: Checkout repository
@@ -178,14 +179,15 @@ jobs:
             runner: windows-latest
             rust_target: x86_64-pc-windows-msvc
             builder_args: "--win nsis --x64"
-          - label: macos-arm64
-            runner: macos-latest
-            rust_target: aarch64-apple-darwin
-            builder_args: "--mac dmg --arm64"
-          - label: macos-x64
-            runner: macos-latest
-            rust_target: x86_64-apple-darwin
-            builder_args: "--mac dmg --x64"
+          # TODO: re-enable once GitHub hosted macOS arm64 runner capacity recovers
+          # - label: macos-arm64
+          #   runner: macos-latest
+          #   rust_target: aarch64-apple-darwin
+          #   builder_args: "--mac dmg --arm64"
+          # - label: macos-x64
+          #   runner: macos-latest
+          #   rust_target: x86_64-apple-darwin
+          #   builder_args: "--mac dmg --x64"
           - label: linux-x64
             runner: ubuntu-latest
             rust_target: x86_64-unknown-linux-gnu
@@ -394,11 +396,12 @@ jobs:
           set -euo pipefail
           ls -lh release-assets/
           exe_count=$(find release-assets -maxdepth 1 -type f -name "*.exe" | wc -l)
-          dmg_count=$(find release-assets -maxdepth 1 -type f -name "*.dmg" | wc -l)
           appimage_count=$(find release-assets -maxdepth 1 -type f -name "*.AppImage" | wc -l)
           deb_count=$(find release-assets -maxdepth 1 -type f -name "*.deb" | wc -l)
           test "$exe_count" -eq 1 || { echo "Expected 1 Windows .exe installer, found $exe_count"; exit 1; }
-          test "$dmg_count" -eq 2 || { echo "Expected 2 macOS .dmg installers (arm64 + x64), found $dmg_count"; exit 1; }
+          # TODO: re-enable once GitHub hosted macOS arm64 runner capacity recovers
+          # dmg_count=$(find release-assets -maxdepth 1 -type f -name "*.dmg" | wc -l)
+          # test "$dmg_count" -eq 2 || { echo "Expected 2 macOS .dmg installers (arm64 + x64), found $dmg_count"; exit 1; }
           test "$appimage_count" -eq 1 || { echo "Expected 1 Linux .AppImage, found $appimage_count"; exit 1; }
           test "$deb_count" -eq 1 || { echo "Expected 1 Linux .deb package, found $deb_count"; exit 1; }
 
