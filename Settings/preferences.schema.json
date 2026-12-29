@@ -26,6 +26,8 @@
     "auto_backup_interval_days": { "type": "integer", "minimum": 1, "maximum": 90 },
     "auto_backup_ask_first": { "type": "boolean", "const": true },
     "auto_lock_idle_minutes": { "type": "integer", "minimum": 1, "maximum": 120 },
+    "auto_delete_enabled": { "type": "boolean" },
+    "inactivity_delete_days": { "type": "integer", "minimum": 1, "maximum": 3650 },
     "timezone": { "type": "string", "minLength": 1, "maxLength": 64 },
     "starter_preset": { "type": "string", "enum": ["OfficeWorker", "SchoolStudent", "CollegeStudent"] }
   }

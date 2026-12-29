@@ -10,6 +10,13 @@ Whenever exporting or restoring, keep these **two files paired** in the same off
 
 During any export or restore, **Write-Freeze** automatically pauses edits so both snapshots stay consistent. Importing a `.zip` verifies CRC-32 checksums, SHA-256 digests, magic-byte headers, symlink rejection, and Zip-Slip path traversal protection.
 
+## Multi-User Isolation, Account Deletion & Inactivity Auto-Delete
+- Every profile is isolated under `workspaces/<workspace_id>/` (`0700`/`0600`) with its own `workspace.db`, `vault.json`, `storage/`, and OS Keychain prefix (`byok:<workspace_id>:<provider>`).
+- The device-level metadata index `workspaces/registry.json` (`0600`) stores **only** non-secret metadata: `workspace_id`, `display_name`, `preset`, `last_unlocked_ms`, `inactivity_delete_days`, and `auto_delete_enabled`.
+- **Restore Backup into New Profile**: From the startup **Restore Backup** tab, pick your `.json` backup and optional `.zip` Storage archive, choose a new profile name and passphrase, and restore without overwriting other accounts on the device.
+- **Manual Delete Account**: Click the trash icon next to any profile on the Login screen and confirm permanent deletion. Encrypted data cannot be recovered once deleted without an offline backup.
+- **90-Day Inactivity Auto-Delete**: Enabled by default (`90` days). Profiles inactive at or beyond their threshold are permanently removed on startup, and a one-time plain-English notice appears on the Login screen. Change the day threshold (`1–3650`) or turn it off per user in **Settings → Security & Diagnostics**.
+
 ## 3-Month Internship Showcase Demo
 To preview every chart, streak, planner, roadmap, and frozen review in one click, unlock or create a workspace, open **Settings → Paired Backup & Restore → Import Database (.json)**, and select:
 `Docs/Dev/showcase-3month-internship-demo.json`

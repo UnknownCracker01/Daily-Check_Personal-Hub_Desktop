@@ -366,4 +366,97 @@ describe('Frontend Features & 5-Theme Fluent 2 Engine', () => {
     expect(screen.getByRole('button', { name: /Add Node/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Connect Edge/i })).toBeInTheDocument();
   });
+
+  it('renders Multi-User Account Picker with preset badges, 80-day amber countdown warning, removal notice, and delete confirmation modal', async () => {
+    const invoked: Array<{ op: string; payload?: Record<string, unknown> }> = [];
+    setTestIpcBridge({
+      invoke: async (op, payload) => {
+        invoked.push({ op, payload });
+        return { id: 'mock', ok: true, data: {} as never };
+      },
+    });
+
+    render(
+      <VaultGate
+        status={{
+          initialized: true,
+          unlocked: false,
+          schema_version: 3,
+          write_freeze: { active: false },
+          profiles: [
+            {
+              workspace_id: '01950000-0000-7000-8000-000000000001',
+              display_name: 'Aryan College',
+              preset: 'CollegeStudent',
+              last_unlocked_ms: 1_750_000_000_000,
+              inactivity_delete_days: 90,
+              auto_delete_enabled: true,
+              inactive_days: 80,
+              days_remaining: 10,
+              inactivity_warning: true,
+            },
+            {
+              workspace_id: '01950000-0000-7000-8000-000000000002',
+              display_name: 'Office Profile',
+              preset: 'OfficeWorker',
+              last_unlocked_ms: 1_756_000_000_000,
+              inactivity_delete_days: 90,
+              auto_delete_enabled: true,
+              inactive_days: 2,
+              days_remaining: 88,
+              inactivity_warning: false,
+            },
+          ],
+          removal_notices: [
+            {
+              workspace_id: '01950000-0000-7000-8000-000000000099',
+              display_name: 'Old Guest',
+              preset: 'SchoolStudent',
+              inactive_days: 91,
+              policy_days: 90,
+              removed_at_ms: 1_757_000_000_000,
+              message:
+                'Profile "Old Guest" was automatically deleted after 91 days of inactivity (90-day inactivity auto-delete policy).',
+            },
+          ],
+        }}
+        onUnlocked={() => {}}
+        onError={() => {}}
+      />,
+    );
+
+    // Shows one-time expired profile cleanup notice
+    expect(screen.getByText(/Old Guest/i)).toBeInTheDocument();
+    expect(screen.getByText(/automatically deleted after 91 days/i)).toBeInTheDocument();
+
+    // Shows profile cards, readable preset badges, and amber 10-day countdown badge
+    expect(screen.getByText('Aryan College')).toBeInTheDocument();
+    expect(screen.getByText('College Student')).toBeInTheDocument();
+    expect(screen.getByText('Office Worker')).toBeInTheDocument();
+    expect(screen.getByText(/Auto-deletes in 10 days/i)).toBeInTheDocument();
+
+    // Open manual Delete Account modal -> permanently delete button stays disabled until confirmed
+    fireEvent.click(screen.getByLabelText('Delete account Office Profile'));
+    const confirmDeleteBtn = screen.getByRole('button', { name: /Permanently Delete Account/i });
+    expect(confirmDeleteBtn).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(confirmDeleteBtn).not.toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Clicking Sign In opens passphrase prompt scoped to that profile's workspace_id
+    fireEvent.click(screen.getAllByRole('button', { name: /Sign In/i })[0]);
+    expect(screen.getByText(/Forgot passphrase\? Recover with Key/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Master Passphrase'), {
+      target: { value: 'college-passphrase-123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Sign In to Workspace/i }));
+
+    expect(invoked).toContainEqual({
+      op: 'vault.unlock',
+      payload: {
+        workspace_id: '01950000-0000-7000-8000-000000000001',
+        passphrase: 'college-passphrase-123',
+      },
+    });
+  });
 });

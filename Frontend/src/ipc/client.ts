@@ -36,6 +36,26 @@ export interface DailyCheckBridge {
     defaultName?: string;
   }) => Promise<IpcResult<{ exported_files: number; total_bytes: number; saved_filename?: string; link_status: StorageLinkStatus }> & { canceled?: boolean }>;
   pickStorageZip?: () => Promise<IpcResult<{ imported_files: number; total_bytes: number; link_status: StorageLinkStatus }> & { canceled?: boolean; filename?: string }>;
+  pickStorageZipToken?: () => Promise<{ ok: boolean; canceled?: boolean; filename?: string; _zipToken?: string }>;
+  createAndRestoreProfile?: (opts: {
+    workspace_name: string;
+    owner_name: string;
+    passphrase: string;
+    timezone?: string;
+    week_start?: string;
+    starter_preset?: string;
+    backupFileToken: string;
+    zipFileToken?: string;
+    backup_passphrase?: string;
+  }) => Promise<IpcResult<{
+    workspace_id: string;
+    workspace_name: string;
+    owner_name: string;
+    recovery_key_once: string;
+    restored_records: number;
+    imported_storage_files: number;
+    storage_status?: StorageLinkStatus;
+  }>>;
   saveTextFile?: (opts: {
     defaultName: string;
     content: string;

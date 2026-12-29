@@ -1,26 +1,86 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArchiveRestore,
+  ArrowLeft,
   Eye,
   EyeOff,
   FileJson,
+  HardDrive,
   KeyRound,
   Lock,
   ShieldCheck,
+  Trash2,
+  UserPlus,
+  Users,
 } from 'lucide-react';
 import { getBridge, ipcInvoke } from '../../src/ipc/client';
-import type { MigrationPreview, StorageLinkStatus, VaultStatus } from '../../src/types';
-import { PairedBackupNotice } from './Primitives';
+import type {
+  MigrationPreview,
+  ProfileStatusView,
+  StorageLinkStatus,
+  VaultStatus,
+} from '../../src/types';
+import { ModalDialog, PairedBackupNotice } from './Primitives';
+
+const PRESET_LABELS: Record<string, string> = {
+  OfficeWorker: 'Office Worker',
+  SchoolStudent: 'School Student',
+  CollegeStudent: 'College Student',
+};
+
+function formatPreset(preset: string): string {
+  return PRESET_LABELS[preset] ?? preset;
+}
+
+function formatLastUnlocked(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return 'Unknown';
+  try {
+    return new Date(ms).toLocaleDateString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+  } catch {
+    return 'Unknown';
+  }
+}
 
 export const VaultGate: React.FC<{
   status: VaultStatus;
   onUnlocked: () => void;
   onError: (msg: string) => void;
 }> = ({ status, onUnlocked, onError }) => {
-  const [mode, setMode] = useState<'unlock' | 'create' | 'recover' | 'restore'>(
-    status.initialized ? 'unlock' : 'create',
+  const profiles: ProfileStatusView[] = useMemo(() => {
+    if (status.profiles && status.profiles.length > 0) {
+      return status.profiles;
+    }
+    if (status.initialized && status.workspace) {
+      return [
+        {
+          workspace_id: status.workspace.workspace_id,
+          display_name: status.workspace.owner_name || status.workspace.workspace_name,
+          preset: 'OfficeWorker',
+          last_unlocked_ms: Date.now(),
+          inactivity_delete_days: 90,
+          auto_delete_enabled: true,
+          inactive_days: 0,
+          days_remaining: 90,
+          inactivity_warning: false,
+        },
+      ];
+    }
+    return [];
+  }, [status.initialized, status.profiles, status.workspace]);
+
+  const removalNotices = status.removal_notices ?? [];
+
+  const [mode, setMode] = useState<'profiles' | 'create' | 'restore'>(
+    profiles.length > 0 ? 'profiles' : 'create',
   );
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [signInStep, setSignInStep] = useState<'passphrase' | 'recover'>('passphrase');
+
   const [wsName, setWsName] = useState('My Personal Hub');
   const [ownerName, setOwnerName] = useState('');
   const [passphrase, setPassphrase] = useState('');
@@ -32,15 +92,63 @@ export const VaultGate: React.FC<{
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
   const [oneTimeKey, setOneTimeKey] = useState<string | null>(null);
   const [keyConfirmed, setKeyConfirmed] = useState(false);
+
+  // Restore into new profile state (native file pickers only — zero raw JSON textareas)
   const [backupPass, setBackupPass] = useState('');
   const [selectedBackupName, setSelectedBackupName] = useState<string | null>(null);
+  const [backupFileToken, setBackupFileToken] = useState<string | null>(null);
+  const [selectedZipName, setSelectedZipName] = useState<string | null>(null);
+  const [zipFileToken, setZipFileToken] = useState<string | null>(null);
   const [preview, setPreview] = useState<(MigrationPreview & { storage_status?: StorageLinkStatus }) | null>(null);
+
+  // Delete profile modal state
+  const [deleteTarget, setDeleteTarget] = useState<ProfileStatusView | null>(null);
+  const [deleteConfirmed, setDeleteConfirmed] = useState(false);
+
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (profiles.length === 0 && mode === 'profiles') {
+      setMode('create');
+      setSelectedProfileId(null);
+    }
+    if (selectedProfileId && !profiles.some((p) => p.workspace_id === selectedProfileId)) {
+      setSelectedProfileId(null);
+      setSignInStep('passphrase');
+    }
+  }, [profiles, mode, selectedProfileId]);
+
+  const selectedProfile = profiles.find((p) => p.workspace_id === selectedProfileId) ?? null;
 
   const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const passTooShort = passphrase.length > 0 && passphrase.length < 12;
   const passMismatch = confirmPassphrase.length > 0 && passphrase !== confirmPassphrase;
-  const canCreate = passphrase.length >= 12 && confirmPassphrase.length >= 12 && passphrase === confirmPassphrase && !busy;
+  const canCreate =
+    passphrase.length >= 12 &&
+    confirmPassphrase.length >= 12 &&
+    passphrase === confirmPassphrase &&
+    !busy;
+  const canRestoreCreate = Boolean(backupFileToken) && ownerName.trim().length > 0 && canCreate;
+
+  const clearPassFields = () => {
+    setPassphrase('');
+    setConfirmPassphrase('');
+    setRecoveryKeyInput('');
+    setShowPass(false);
+    setShowConfirmPass(false);
+  };
+
+  const handleDismissNotices = async () => {
+    setBusy(true);
+    try {
+      await ipcInvoke('vault.dismiss_notices');
+      onUnlocked();
+    } catch (err: unknown) {
+      onError((err as { message?: string })?.message ?? 'Could not dismiss notices.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,8 +170,7 @@ export const VaultGate: React.FC<{
         week_start: weekStart,
         starter_preset: preset,
       });
-      setPassphrase('');
-      setConfirmPassphrase('');
+      clearPassFields();
       setOneTimeKey(res.recovery_key_once);
     } catch (err: unknown) {
       onError((err as { message?: string })?.message ?? 'Could not create workspace.');
@@ -74,10 +181,14 @@ export const VaultGate: React.FC<{
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedProfile) return;
     setBusy(true);
     try {
-      await ipcInvoke('vault.unlock', { passphrase });
-      setPassphrase('');
+      await ipcInvoke('vault.unlock', {
+        workspace_id: selectedProfile.workspace_id,
+        passphrase,
+      });
+      clearPassFields();
       onUnlocked();
     } catch (err: unknown) {
       onError((err as { message?: string })?.message ?? 'Unlock failed.');
@@ -88,6 +199,7 @@ export const VaultGate: React.FC<{
 
   const handleRecover = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedProfile) return;
     if (passphrase.length < 12) {
       onError('New passphrase must be at least 12 characters long.');
       return;
@@ -99,12 +211,11 @@ export const VaultGate: React.FC<{
     setBusy(true);
     try {
       const res = await ipcInvoke<{ new_recovery_key_once: string }>('vault.recover', {
+        workspace_id: selectedProfile.workspace_id,
         recovery_key: recoveryKeyInput,
         new_passphrase: passphrase,
       });
-      setPassphrase('');
-      setConfirmPassphrase('');
-      setRecoveryKeyInput('');
+      clearPassFields();
       setOneTimeKey(res.new_recovery_key_once);
     } catch (err: unknown) {
       onError((err as { message?: string })?.message ?? 'Recovery failed.');
@@ -131,9 +242,90 @@ export const VaultGate: React.FC<{
         return;
       }
       setSelectedBackupName(res.filename ?? 'backup.json');
+      setBackupFileToken(res._fileToken ?? null);
       setPreview(res.data);
     } catch (err: unknown) {
       onError((err as { message?: string })?.message ?? 'Backup inspection failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePickStorageZip = async () => {
+    const bridge = getBridge();
+    if (!bridge?.pickStorageZipToken) {
+      onError('Storage ZIP picker is available inside the Electron desktop application.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await bridge.pickStorageZipToken();
+      if (res.canceled) return;
+      if (!res.ok || !res._zipToken) {
+        onError('Could not select Storage ZIP archive.');
+        return;
+      }
+      setSelectedZipName(res.filename ?? 'storage.zip');
+      setZipFileToken(res._zipToken);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateAndRestore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const bridge = getBridge();
+    if (!bridge?.createAndRestoreProfile || !backupFileToken) {
+      onError('Select a backup JSON file inside the Electron desktop app first.');
+      return;
+    }
+    if (passphrase.length < 12 || passphrase !== confirmPassphrase) {
+      onError('Passphrases must be at least 12 characters and match identically.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await bridge.createAndRestoreProfile({
+        workspace_name: wsName,
+        owner_name: ownerName || 'Owner',
+        passphrase,
+        timezone: detectedTz,
+        week_start: weekStart,
+        starter_preset: preset,
+        backupFileToken,
+        zipFileToken: zipFileToken ?? undefined,
+        backup_passphrase: backupPass || undefined,
+      });
+      if (!res.ok || !res.data) {
+        onError(res.error?.message ?? 'Could not restore backup into a new profile.');
+        return;
+      }
+      clearPassFields();
+      setBackupPass('');
+      setOneTimeKey(res.data.recovery_key_once);
+    } catch (err: unknown) {
+      onError((err as { message?: string })?.message ?? 'Could not restore backup into a new profile.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteProfile = async () => {
+    if (!deleteTarget || !deleteConfirmed) return;
+    setBusy(true);
+    try {
+      await ipcInvoke('vault.delete_profile', {
+        workspace_id: deleteTarget.workspace_id,
+        confirm_delete: true,
+      });
+      if (selectedProfileId === deleteTarget.workspace_id) {
+        setSelectedProfileId(null);
+      }
+      setDeleteTarget(null);
+      setDeleteConfirmed(false);
+      onUnlocked();
+    } catch (err: unknown) {
+      onError((err as { message?: string })?.message ?? 'Could not delete account.');
     } finally {
       setBusy(false);
     }
@@ -186,36 +378,296 @@ export const VaultGate: React.FC<{
 
   return (
     <div className="vault-screen">
-      <div className="vault-card">
+      <div className="vault-card" style={{ maxWidth: 560 }}>
         <div className="flex-row mb-3">
           <img src="./assets/svg/vault-shield.svg" alt="Encrypted Vault" style={{ width: 48, height: 48 }} />
           <div>
             <h1 className="page-title" style={{ fontSize: 22 }}>Daily Check — Personal Hub</h1>
-            <p className="page-subtitle">Offline-first, SQLCipher AES-256 encrypted desktop workspace</p>
+            <p className="page-subtitle">Isolated multi-user encrypted workspaces on this device</p>
           </div>
         </div>
 
+        {removalNotices.length > 0 && (
+          <div
+            className="banner banner-warning mb-3"
+            role="status"
+            style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}
+          >
+            <div className="flex-between" style={{ width: '100%' }}>
+              <span className="flex-row">
+                <AlertTriangle size={16} />
+                <strong>Expired Profile Cleanup Notice</strong>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy}
+                onClick={handleDismissNotices}
+              >
+                Dismiss
+              </button>
+            </div>
+            {removalNotices.map((n) => (
+              <span key={`${n.workspace_id}-${n.removed_at_ms}`} className="small">
+                {n.message}
+              </span>
+            ))}
+          </div>
+        )}
+
         <div className="tabs mb-4" style={{ width: '100%' }}>
-          {status.initialized && (
-            <button type="button" className={`tab ${mode === 'unlock' ? 'active' : ''}`} onClick={() => setMode('unlock')}>
-              <Lock size={14} /> Unlock
+          {profiles.length > 0 && (
+            <button
+              type="button"
+              className={`tab ${mode === 'profiles' ? 'active' : ''}`}
+              onClick={() => {
+                setMode('profiles');
+                clearPassFields();
+              }}
+            >
+              <Users size={14} /> Profiles ({profiles.length})
             </button>
           )}
-          {!status.initialized && (
-            <button type="button" className={`tab ${mode === 'create' ? 'active' : ''}`} onClick={() => setMode('create')}>
-              <ShieldCheck size={14} /> Create Workspace
-            </button>
-          )}
-          {status.initialized && (
-            <button type="button" className={`tab ${mode === 'recover' ? 'active' : ''}`} onClick={() => setMode('recover')}>
-              <KeyRound size={14} /> Recover
-            </button>
-          )}
-          <button type="button" className={`tab ${mode === 'restore' ? 'active' : ''}`} onClick={() => setMode('restore')}>
-            <ArchiveRestore size={14} /> Setter Inspect
+          <button
+            type="button"
+            className={`tab ${mode === 'create' ? 'active' : ''}`}
+            onClick={() => {
+              setMode('create');
+              setSelectedProfileId(null);
+              clearPassFields();
+            }}
+          >
+            <UserPlus size={14} /> {profiles.length > 0 ? 'Sign Up' : 'Create Workspace'}
+          </button>
+          <button
+            type="button"
+            className={`tab ${mode === 'restore' ? 'active' : ''}`}
+            onClick={() => {
+              setMode('restore');
+              setSelectedProfileId(null);
+              clearPassFields();
+            }}
+          >
+            <ArchiveRestore size={14} /> Restore Backup
           </button>
         </div>
 
+        {/* ==================== Profiles / Sign In ==================== */}
+        {mode === 'profiles' && !selectedProfile && (
+          <div>
+            <p className="small muted mb-3">
+              Select your profile on this device to sign in. Each account uses its own encrypted database, attachment vault, and OS Keychain namespace.
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {profiles.map((p) => (
+                <div
+                  key={p.workspace_id}
+                  className="card"
+                  style={{
+                    padding: '12px 14px',
+                    boxShadow: 'none',
+                    border: p.inactivity_warning ? '1px solid var(--warning)' : '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <div className="flex-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="flex-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 15 }}>{p.display_name}</strong>
+                        <span className="badge badge-accent">{formatPreset(p.preset)}</span>
+                        {p.inactivity_warning && p.days_remaining !== null && (
+                          <span className="badge badge-warning">
+                            <AlertTriangle size={12} /> Auto-deletes in {p.days_remaining}{' '}
+                            {p.days_remaining === 1 ? 'day' : 'days'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="small muted mt-1">
+                        Last unlocked: <span className="tabular">{formatLastUnlocked(p.last_unlocked_ms)}</span>
+                        {!p.auto_delete_enabled && ' · Auto-delete paused'}
+                      </div>
+                    </div>
+                    <div className="flex-row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => {
+                          setSelectedProfileId(p.workspace_id);
+                          setSignInStep('passphrase');
+                          clearPassFields();
+                        }}
+                      >
+                        <Lock size={14} /> Sign In
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-label={`Delete account ${p.display_name}`}
+                        title="Delete Account"
+                        onClick={() => {
+                          setDeleteTarget(p);
+                          setDeleteConfirmed(false);
+                        }}
+                      >
+                        <Trash2 size={14} color="var(--danger)" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {mode === 'profiles' && selectedProfile && signInStep === 'passphrase' && (
+          <form onSubmit={handleUnlock}>
+            <div className="flex-between mb-3">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setSelectedProfileId(null);
+                  clearPassFields();
+                }}
+              >
+                <ArrowLeft size={14} /> All Profiles
+              </button>
+              <span className="badge badge-accent">{formatPreset(selectedProfile.preset)}</span>
+            </div>
+            <p className="muted small mb-3">
+              Signing in as <strong>{selectedProfile.display_name}</strong>
+              {selectedProfile.inactivity_warning && selectedProfile.days_remaining !== null && (
+                <>
+                  {' '}
+                  — <strong style={{ color: 'var(--warning)' }}>
+                    {selectedProfile.days_remaining} {selectedProfile.days_remaining === 1 ? 'day' : 'days'} left before inactivity auto-delete
+                  </strong>
+                </>
+              )}
+            </p>
+            <div className="field">
+              <label className="field-label" htmlFor="unlock-passphrase">Master Passphrase</label>
+              <div className="input-with-action">
+                <input
+                  id="unlock-passphrase"
+                  autoFocus
+                  type={showPass ? 'text' : 'password'}
+                  className="input"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder="Enter your workspace passphrase…"
+                  required
+                />
+                <button
+                  type="button"
+                  className="input-action-btn"
+                  aria-label={showPass ? 'Hide passphrase' : 'Show passphrase'}
+                  onClick={() => setShowPass((v) => !v)}
+                >
+                  {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </div>
+            <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={busy}>
+              <Lock size={16} /> Sign In to Workspace
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm mt-3"
+              style={{ width: '100%' }}
+              onClick={() => {
+                setSignInStep('recover');
+                clearPassFields();
+              }}
+            >
+              <KeyRound size={14} /> Forgot passphrase? Recover with Key
+            </button>
+          </form>
+        )}
+
+        {mode === 'profiles' && selectedProfile && signInStep === 'recover' && (
+          <form onSubmit={handleRecover}>
+            <div className="flex-between mb-3">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setSignInStep('passphrase');
+                  clearPassFields();
+                }}
+              >
+                <ArrowLeft size={14} /> Back to Sign In
+              </button>
+              <span className="badge">{selectedProfile.display_name}</span>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="recovery-key-input">Base32 Recovery Key</label>
+              <input
+                id="recovery-key-input"
+                className="input mono"
+                value={recoveryKeyInput}
+                onChange={(e) => setRecoveryKeyInput(e.target.value)}
+                placeholder="XXXX-XXXX-XXXX-XXXX-…"
+                required
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="recover-new-pass">New Master Passphrase (≥ 12 chars)</label>
+              <div className="input-with-action">
+                <input
+                  id="recover-new-pass"
+                  type={showPass ? 'text' : 'password'}
+                  className="input"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder="Choose a new passphrase…"
+                  minLength={12}
+                  required
+                />
+                <button
+                  type="button"
+                  className="input-action-btn"
+                  aria-label="Toggle passphrase visibility"
+                  onClick={() => setShowPass((v) => !v)}
+                >
+                  {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="recover-confirm-pass">Confirm New Passphrase</label>
+              <div className="input-with-action">
+                <input
+                  id="recover-confirm-pass"
+                  type={showConfirmPass ? 'text' : 'password'}
+                  className="input"
+                  value={confirmPassphrase}
+                  onChange={(e) => setConfirmPassphrase(e.target.value)}
+                  placeholder="Re-enter your new passphrase…"
+                  minLength={12}
+                  required
+                />
+                <button
+                  type="button"
+                  className="input-action-btn"
+                  aria-label="Toggle confirm passphrase visibility"
+                  onClick={() => setShowConfirmPass((v) => !v)}
+                >
+                  {showConfirmPass ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+              {passMismatch && (
+                <span className="small" role="alert" style={{ color: 'var(--danger)', fontWeight: 600 }}>
+                  Passphrases do not match.
+                </span>
+              )}
+            </div>
+            <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={!canCreate}>
+              <KeyRound size={16} /> Recover & Rotate Keys
+            </button>
+          </form>
+        )}
+
+        {/* ==================== Sign Up / Create Account ==================== */}
         {mode === 'create' && (
           <form onSubmit={handleCreate}>
             <div className="field">
@@ -306,104 +758,18 @@ export const VaultGate: React.FC<{
                 </span>
               )}
             </div>
+            <p className="small muted mb-3">
+              Inactive profiles auto-delete after 90 days by default (adjustable or disableable in Settings).
+            </p>
             <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={!canCreate}>
               <ShieldCheck size={16} /> Create Encrypted Workspace
             </button>
           </form>
         )}
 
-        {mode === 'unlock' && (
-          <form onSubmit={handleUnlock}>
-            <p className="muted small mb-3">
-              Workspace: <strong>{status.workspace?.workspace_name ?? 'Personal Hub'}</strong>
-            </p>
-            <div className="field">
-              <label className="field-label" htmlFor="unlock-passphrase">Master Passphrase</label>
-              <div className="input-with-action">
-                <input
-                  id="unlock-passphrase"
-                  type={showPass ? 'text' : 'password'}
-                  className="input"
-                  value={passphrase}
-                  onChange={(e) => setPassphrase(e.target.value)}
-                  placeholder="Enter your workspace passphrase…"
-                  required
-                />
-                <button
-                  type="button"
-                  className="input-action-btn"
-                  aria-label={showPass ? 'Hide passphrase' : 'Show passphrase'}
-                  onClick={() => setShowPass((v) => !v)}
-                >
-                  {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-            </div>
-            <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={busy}>
-              <Lock size={16} /> Unlock Workspace
-            </button>
-          </form>
-        )}
-
-        {mode === 'recover' && (
-          <form onSubmit={handleRecover}>
-            <div className="field">
-              <label className="field-label">Base32 Recovery Key</label>
-              <input
-                className="input mono"
-                value={recoveryKeyInput}
-                onChange={(e) => setRecoveryKeyInput(e.target.value)}
-                placeholder="XXXX-XXXX-XXXX-XXXX-…"
-                required
-              />
-            </div>
-            <div className="field">
-              <label className="field-label">New Master Passphrase (≥ 12 chars)</label>
-              <div className="input-with-action">
-                <input
-                  type={showPass ? 'text' : 'password'}
-                  className="input"
-                  value={passphrase}
-                  onChange={(e) => setPassphrase(e.target.value)}
-                  placeholder="Choose a new passphrase…"
-                  minLength={12}
-                  required
-                />
-                <button type="button" className="input-action-btn" aria-label="Toggle passphrase visibility" onClick={() => setShowPass((v) => !v)}>
-                  {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-            </div>
-            <div className="field">
-              <label className="field-label">Confirm New Passphrase</label>
-              <div className="input-with-action">
-                <input
-                  type={showConfirmPass ? 'text' : 'password'}
-                  className="input"
-                  value={confirmPassphrase}
-                  onChange={(e) => setConfirmPassphrase(e.target.value)}
-                  placeholder="Re-enter your new passphrase…"
-                  minLength={12}
-                  required
-                />
-                <button type="button" className="input-action-btn" aria-label="Toggle confirm passphrase visibility" onClick={() => setShowConfirmPass((v) => !v)}>
-                  {showConfirmPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-              {passMismatch && (
-                <span className="small" role="alert" style={{ color: 'var(--danger)', fontWeight: 600 }}>
-                  Passphrases do not match.
-                </span>
-              )}
-            </div>
-            <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={!canCreate}>
-              <KeyRound size={16} /> Recover & Rotate Keys
-            </button>
-          </form>
-        )}
-
+        {/* ==================== Restore Paired Backup into New Profile ==================== */}
         {mode === 'restore' && (
-          <div>
+          <form onSubmit={handleCreateAndRestore}>
             <PairedBackupNotice mode="import" />
             <div className="field">
               <label className="field-label">Backup Passphrase (optional, if encrypted)</label>
@@ -415,28 +781,128 @@ export const VaultGate: React.FC<{
                 placeholder="Leave blank for plaintext JSON backups…"
               />
             </div>
-            <button type="button" className="btn btn-primary" style={{ width: '100%' }} onClick={handleInspectFile} disabled={busy}>
-              <FileJson size={16} /> Choose Backup JSON File (.json)
-            </button>
-            {selectedBackupName && (
-              <p className="small muted mt-2">
-                Selected file: <strong className="mono">{selectedBackupName}</strong>
-              </p>
+            <div className="grid-2 mb-3">
+              <button type="button" className="btn btn-sm" onClick={handleInspectFile} disabled={busy}>
+                <FileJson size={15} /> 1. Choose Backup (.json)
+              </button>
+              <button type="button" className="btn btn-sm" onClick={handlePickStorageZip} disabled={busy}>
+                <HardDrive size={15} /> 2. Storage ZIP (Optional)
+              </button>
+            </div>
+            {(selectedBackupName || selectedZipName) && (
+              <div className="small muted mb-3">
+                {selectedBackupName && <div>Backup JSON: <strong className="mono">{selectedBackupName}</strong></div>}
+                {selectedZipName && <div>Storage ZIP: <strong className="mono">{selectedZipName}</strong></div>}
+              </div>
             )}
             {preview && (
-              <div className="banner banner-info mt-3" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
+              <div className="banner banner-info mb-3" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
                 <strong>{preview.summary_message}</strong>
                 <span className="small">
                   Source v{preview.source_version} → Target v{preview.target_version} · {preview.collection_diffs.length} difference(s)
                 </span>
-                <span className="small muted">
-                  Unlock or create a workspace first, then import BOTH this JSON file and its paired Storage .zip in Settings → Paired Backup & Restore.
-                </span>
               </div>
             )}
-          </div>
+            <div className="grid-2">
+              <div className="field">
+                <label className="field-label">New Workspace Name</label>
+                <input className="input" value={wsName} onChange={(e) => setWsName(e.target.value)} required />
+              </div>
+              <div className="field">
+                <label className="field-label">Your Name</label>
+                <input className="input" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="e.g., Alex Morgan" required />
+              </div>
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label className="field-label" htmlFor="restore-passphrase">New Master Passphrase</label>
+                <input
+                  id="restore-passphrase"
+                  type="password"
+                  className="input"
+                  minLength={12}
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder="≥ 12 characters…"
+                  required
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="restore-confirm-passphrase">Confirm Passphrase</label>
+                <input
+                  id="restore-confirm-passphrase"
+                  type="password"
+                  className="input"
+                  minLength={12}
+                  value={confirmPassphrase}
+                  onChange={(e) => setConfirmPassphrase(e.target.value)}
+                  placeholder="Re-enter passphrase…"
+                  required
+                />
+              </div>
+            </div>
+            {passMismatch && (
+              <span className="small" role="alert" style={{ color: 'var(--danger)', fontWeight: 600 }}>
+                Passphrases do not match.
+              </span>
+            )}
+            <button type="submit" className="btn btn-primary mt-2" style={{ width: '100%' }} disabled={!canRestoreCreate}>
+              <ArchiveRestore size={16} /> Create Account & Restore Backup
+            </button>
+          </form>
         )}
       </div>
+
+      {deleteTarget && (
+        <ModalDialog
+          title={`Delete Account: ${deleteTarget.display_name}`}
+          subtitle="Permanent local data removal — this action cannot be undone."
+          size="sm"
+          onClose={() => {
+            setDeleteTarget(null);
+            setDeleteConfirmed(false);
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteConfirmed(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={!deleteConfirmed || busy}
+                onClick={handleConfirmDeleteProfile}
+              >
+                <Trash2 size={14} /> Permanently Delete Account
+              </button>
+            </>
+          }
+        >
+          <div className="banner banner-danger mb-3">
+            <AlertTriangle size={16} />
+            <span className="small">
+              This permanently destroys this profile&apos;s encrypted SQLCipher database (<code>workspace.db</code>),
+              vault header (<code>vault.json</code>), attached files (<code>storage/</code>), and OS Keychain API keys.
+              Encrypted data cannot be recovered without your passphrase or recovery key (or a separate backup file).
+            </span>
+          </div>
+          <label className="flex-row small" style={{ cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={deleteConfirmed}
+              onChange={(e) => setDeleteConfirmed(e.target.checked)}
+            />
+            <span>I understand all local data for <strong>{deleteTarget.display_name}</strong> will be permanently deleted.</span>
+          </label>
+        </ModalDialog>
+      )}
     </div>
   );
 };

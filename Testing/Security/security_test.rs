@@ -145,7 +145,11 @@ async fn sqlcipher_encryption_fail_closed_permissions_throttle_and_recovery_rota
         .await;
     assert!(created.ok);
     let tok = created.issued_session_token.unwrap();
-    let recovery_key = created.data.unwrap()["recovery_key_once"].as_str().unwrap().to_string();
+    let created_data = created.data.unwrap();
+    let ws_id = created_data["workspace_id"].as_str().unwrap().to_string();
+    let recovery_key = created_data["recovery_key_once"].as_str().unwrap().to_string();
+    let profile_dir = dir.path().join("workspaces").join(&ws_id);
+    let reg_path = dir.path().join("workspaces").join("registry.json");
 
     // Insert unique plaintext marker
     let sentinel = "TOP_SECRET_SQLCIPHER_SENTINEL_998877";
@@ -162,16 +166,26 @@ async fn sqlcipher_encryption_fail_closed_permissions_throttle_and_recovery_rota
     assert!(t.ok);
 
     // Raw DB bytes on disk must NOT contain plaintext sentinel
-    let raw_db = fs::read(dir.path().join(DB_FILENAME)).unwrap();
+    let raw_db = fs::read(profile_dir.join(DB_FILENAME)).unwrap();
     assert!(!raw_db.windows(sentinel.len()).any(|w| w == sentinel.as_bytes()));
+
+    // Device registry.json must NEVER contain passphrases, recovery keys, or task content
+    let raw_reg = fs::read_to_string(&reg_path).unwrap();
+    assert!(!raw_reg.contains("my-very-strong-passphrase"));
+    assert!(!raw_reg.contains(&recovery_key));
+    assert!(!raw_reg.contains(sentinel));
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let dir_mode = fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
-        let db_mode = fs::metadata(dir.path().join(DB_FILENAME)).unwrap().permissions().mode() & 0o777;
+        let dir_mode = fs::metadata(&profile_dir).unwrap().permissions().mode() & 0o777;
+        let db_mode = fs::metadata(profile_dir.join(DB_FILENAME)).unwrap().permissions().mode() & 0o777;
+        let vault_mode = fs::metadata(profile_dir.join("vault.json")).unwrap().permissions().mode() & 0o777;
+        let reg_mode = fs::metadata(&reg_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(dir_mode, 0o700);
         assert_eq!(db_mode, 0o600);
+        assert_eq!(vault_mode, 0o600);
+        assert_eq!(reg_mode, 0o600);
     }
 
     // Lock invalidates session token
@@ -554,4 +568,414 @@ async fn storage_evidence_validation_uuid_naming_permissions_tamper_and_zip_slip
         bad_zip[pos] ^= 0xFF;
     }
     assert_eq!(read_zip_verified(&bad_zip).unwrap_err().code, ErrorCode::StorageIntegrityFailed);
+}
+
+#[tokio::test]
+async fn multi_user_workspace_isolation_db_vault_storage_keyring_and_session_zeroize() {
+    let dir = TempDir::new().unwrap();
+    let keyring = Arc::new(MockKeyringBackend::new());
+    let ctrl = MasterController::new(AppState::with_test_overrides(
+        dir.path().to_path_buf(),
+        KdfParams::test_fast(),
+        keyring.clone(),
+    ));
+
+    // 1. Create User A (Alice)
+    let alice = ctrl
+        .handle_request(IpcRequest {
+            id: "a-create".into(),
+            op: "vault.create".into(),
+            payload: json!({
+                "workspace_name": "Alice Hub",
+                "owner_name": "Alice",
+                "passphrase": "alice-strong-passphrase-123",
+                "starter_preset": "OfficeWorker"
+            }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(alice.ok);
+    let alice_tok = alice.issued_session_token.unwrap();
+    let alice_id = alice.data.unwrap()["workspace_id"].as_str().unwrap().to_string();
+
+    // Alice saves a task, an attached PDF in Storage, and a Gemini BYOK key
+    let src_pdf = dir.path().join("alice-note.pdf");
+    fs::write(&src_pdf, b"%PDF-1.7\n%alice private evidence\n%%EOF").unwrap();
+
+    assert!(ctrl
+        .handle_request(IpcRequest {
+            id: "a-task".into(),
+            op: "tasks.create".into(),
+            payload: json!({ "task_name": "Alice Confidential Strategy" }),
+            session_token: Some(alice_tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await
+        .ok);
+
+    let alice_file = ctrl
+        .handle_request(IpcRequest {
+            id: "a-file".into(),
+            op: "storage.attach_file".into(),
+            payload: json!({ "source_path": src_pdf.to_string_lossy() }),
+            session_token: Some(alice_tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(alice_file.ok);
+    let alice_stored_name = alice_file.data.unwrap()["stored_filename"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(dir
+        .path()
+        .join("workspaces")
+        .join(&alice_id)
+        .join("storage")
+        .join("files")
+        .join(&alice_stored_name)
+        .exists());
+
+    assert!(ctrl
+        .handle_request(IpcRequest {
+            id: "a-key".into(),
+            op: "ai.key.save".into(),
+            payload: json!({ "provider": "gemini", "api_key": "AIzaSyALICE_SECRET_1111" }),
+            session_token: Some(alice_tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await
+        .ok);
+
+    // Verify OS Keychain secret is stored strictly under byok:<alice_id>:gemini
+    assert_eq!(
+        keyring
+            .get_secret(&format!("byok:{alice_id}:gemini"))
+            .unwrap()
+            .as_deref()
+            .map(|s| s.as_str()),
+        Some("AIzaSyALICE_SECRET_1111")
+    );
+    assert!(keyring.get_secret("byok-gemini").unwrap().is_none());
+
+    // 2. Create User B (Bob) on the same device -> zeroizes Alice's active session first
+    let bob = ctrl
+        .handle_request(IpcRequest {
+            id: "b-create".into(),
+            op: "vault.create".into(),
+            payload: json!({
+                "workspace_name": "Bob Hub",
+                "owner_name": "Bob",
+                "passphrase": "bob-different-passphrase-456",
+                "starter_preset": "CollegeStudent"
+            }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(bob.ok);
+    let bob_tok = bob.issued_session_token.unwrap();
+    let bob_id = bob.data.unwrap()["workspace_id"].as_str().unwrap().to_string();
+    assert_ne!(alice_id, bob_id);
+    assert_ne!(alice_tok, bob_tok);
+
+    // Alice's old session token MUST be rejected now that Bob is active
+    let stale_alice_req = ctrl
+        .handle_request(IpcRequest {
+            id: "a-stale".into(),
+            op: "tasks.list".into(),
+            payload: json!({}),
+            session_token: Some(alice_tok),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(!stale_alice_req.ok);
+
+    // Bob's tasks, storage, and AI keyring status are completely isolated from Alice
+    let bob_tasks = ctrl
+        .handle_request(IpcRequest {
+            id: "b-tasks".into(),
+            op: "tasks.list".into(),
+            payload: json!({}),
+            session_token: Some(bob_tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert_eq!(bob_tasks.data.unwrap().as_array().unwrap().len(), 0);
+
+    let bob_files = ctrl
+        .handle_request(IpcRequest {
+            id: "b-files".into(),
+            op: "storage.list".into(),
+            payload: json!({}),
+            session_token: Some(bob_tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert_eq!(bob_files.data.unwrap().as_array().unwrap().len(), 0);
+
+    let bob_ai = ctrl
+        .handle_request(IpcRequest {
+            id: "b-ai".into(),
+            op: "ai.status".into(),
+            payload: json!({}),
+            session_token: Some(bob_tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    let bob_gemini_cfg = bob_ai.data.unwrap()["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["provider"] == "gemini")
+        .unwrap()["configured"]
+        .as_bool()
+        .unwrap();
+    assert!(!bob_gemini_cfg);
+
+    // Save Bob's own Gemini key -> isolated under byok:<bob_id>:gemini
+    assert!(ctrl
+        .handle_request(IpcRequest {
+            id: "b-key".into(),
+            op: "ai.key.save".into(),
+            payload: json!({ "provider": "gemini", "api_key": "AIzaSyBOB_SECRET_222222" }),
+            session_token: Some(bob_tok.clone()),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await
+        .ok);
+    assert_eq!(
+        keyring
+            .get_secret(&format!("byok:{alice_id}:gemini"))
+            .unwrap()
+            .as_deref()
+            .map(|s| s.as_str()),
+        Some("AIzaSyALICE_SECRET_1111")
+    );
+    assert_eq!(
+        keyring
+            .get_secret(&format!("byok:{bob_id}:gemini"))
+            .unwrap()
+            .as_deref()
+            .map(|s| s.as_str()),
+        Some("AIzaSyBOB_SECRET_222222")
+    );
+
+    // Lock Bob -> zeroizes session & master key; Bob's token cannot access anything
+    ctrl.handle_request(IpcRequest {
+        id: "b-lock".into(),
+        op: "vault.lock".into(),
+        payload: json!({}),
+        session_token: Some(bob_tok.clone()),
+        origin: Some("app://hub".into()),
+        is_main_frame: Some(true),
+    })
+    .await;
+    assert!(!ctrl
+        .handle_request(IpcRequest {
+            id: "b-after-lock".into(),
+            op: "tasks.list".into(),
+            payload: json!({}),
+            session_token: Some(bob_tok),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await
+        .ok);
+
+    // Bob's passphrase cannot unlock Alice's vault
+    let cross_unlock = ctrl
+        .handle_request(IpcRequest {
+            id: "cross-bad".into(),
+            op: "vault.unlock".into(),
+            payload: json!({
+                "workspace_id": alice_id,
+                "passphrase": "bob-different-passphrase-456"
+            }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(!cross_unlock.ok);
+
+    // Unlock Alice explicitly -> Alice's task, storage file, and keyring status remain intact
+    let alice_reopen = ctrl
+        .handle_request(IpcRequest {
+            id: "a-unlock".into(),
+            op: "vault.unlock".into(),
+            payload: json!({
+                "workspace_id": alice_id,
+                "passphrase": "alice-strong-passphrase-123"
+            }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(alice_reopen.ok);
+    let alice_tok2 = alice_reopen.issued_session_token.unwrap();
+    let alice_tasks = ctrl
+        .handle_request(IpcRequest {
+            id: "a-tasks-2".into(),
+            op: "tasks.list".into(),
+            payload: json!({}),
+            session_token: Some(alice_tok2),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert_eq!(alice_tasks.data.unwrap().as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn inactivity_91_days_auto_deletes_expired_workspace_only_and_80_days_warns() {
+    use daily_check_database::registry::MS_PER_DAY;
+
+    let dir = TempDir::new().unwrap();
+    let keyring = Arc::new(MockKeyringBackend::new());
+    let t0: i64 = 1_750_000_000_000;
+
+    let mut init_state = AppState::with_test_overrides(
+        dir.path().to_path_buf(),
+        KdfParams::test_fast(),
+        keyring.clone(),
+    );
+    init_state.set_clock_override_ms(Some(t0));
+    let ctrl = MasterController::new(init_state);
+
+    // Profile 1: Created at t0 (will be 91 days inactive at startup t0 + 91d -> AUTO-DELETED)
+    let exp = ctrl
+        .handle_request(IpcRequest {
+            id: "c-exp".into(),
+            op: "vault.create".into(),
+            payload: json!({
+                "workspace_name": "Dormant Hub",
+                "owner_name": "DormantUser",
+                "passphrase": "dormant-passphrase-12345",
+                "starter_preset": "OfficeWorker"
+            }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    let exp_tok = exp.issued_session_token.unwrap();
+    let exp_id = exp.data.unwrap()["workspace_id"].as_str().unwrap().to_string();
+    assert!(ctrl
+        .handle_request(IpcRequest {
+            id: "exp-key".into(),
+            op: "ai.key.save".into(),
+            payload: json!({ "provider": "openai", "api_key": "sk-proj-expired-secret-key" }),
+            session_token: Some(exp_tok),
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await
+        .ok);
+
+    // Profile 2: Created at t0 + 11 days (will be 80 days inactive at t0 + 91d -> NOT deleted, warning state = true, 10 days left)
+    ctrl.state.lock().await.set_clock_override_ms(Some(t0 + 11 * MS_PER_DAY));
+    let warn = ctrl
+        .handle_request(IpcRequest {
+            id: "c-warn".into(),
+            op: "vault.create".into(),
+            payload: json!({
+                "workspace_name": "Warning Hub",
+                "owner_name": "WarnUser",
+                "passphrase": "warning-passphrase-12345",
+                "starter_preset": "SchoolStudent"
+            }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    let warn_id = warn.data.unwrap()["workspace_id"].as_str().unwrap().to_string();
+
+    // Profile 3: Created at t0 + 86 days (will be 5 days inactive at t0 + 91d -> active, no warning)
+    ctrl.state.lock().await.set_clock_override_ms(Some(t0 + 86 * MS_PER_DAY));
+    let act = ctrl
+        .handle_request(IpcRequest {
+            id: "c-act".into(),
+            op: "vault.create".into(),
+            payload: json!({
+                "workspace_name": "Active Hub",
+                "owner_name": "ActiveUser",
+                "passphrase": "active-passphrase-123456",
+                "starter_preset": "CollegeStudent"
+            }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    let act_tok = act.issued_session_token.unwrap();
+    let act_id = act.data.unwrap()["workspace_id"].as_str().unwrap().to_string();
+
+    // Lock all profiles before simulating app restart 91 days after t0
+    ctrl.handle_request(IpcRequest {
+        id: "lock-all".into(),
+        op: "vault.lock".into(),
+        payload: json!({}),
+        session_token: Some(act_tok),
+        origin: Some("app://hub".into()),
+        is_main_frame: Some(true),
+    })
+    .await;
+
+    // Simulate startup at t0 + 91 days
+    ctrl.state.lock().await.set_clock_override_ms(Some(t0 + 91 * MS_PER_DAY));
+    let st = ctrl
+        .handle_request(IpcRequest {
+            id: "st-91".into(),
+            op: "vault.status".into(),
+            payload: json!({}),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(st.ok);
+    let data = st.data.unwrap();
+
+    // 91-day inactive profile folder + keyring secret MUST be permanently deleted
+    assert!(!dir.path().join("workspaces").join(&exp_id).exists());
+    assert!(keyring
+        .get_secret(&format!("byok:{exp_id}:openai"))
+        .unwrap()
+        .is_none());
+
+    // Plain-English removal notice MUST be recorded once
+    let notices = data["removal_notices"].as_array().unwrap();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["message"].as_str().unwrap().contains("DormantUser"));
+    assert!(notices[0]["message"].as_str().unwrap().contains("91 days"));
+
+    // Remaining profiles: WarnUser (80 days -> NOT deleted, warning=true, days_remaining=10) & ActiveUser (5 days -> warning=false)
+    let profiles = data["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 2);
+
+    let warn_prof = profiles.iter().find(|p| p["workspace_id"] == warn_id).unwrap();
+    assert!(dir.path().join("workspaces").join(&warn_id).join(DB_FILENAME).exists());
+    assert_eq!(warn_prof["inactive_days"].as_i64(), Some(80));
+    assert_eq!(warn_prof["days_remaining"].as_i64(), Some(10));
+    assert_eq!(warn_prof["inactivity_warning"].as_bool(), Some(true));
+
+    let act_prof = profiles.iter().find(|p| p["workspace_id"] == act_id).unwrap();
+    assert!(dir.path().join("workspaces").join(&act_id).join(DB_FILENAME).exists());
+    assert_eq!(act_prof["inactive_days"].as_i64(), Some(5));
+    assert_eq!(act_prof["days_remaining"].as_i64(), Some(85));
+    assert_eq!(act_prof["inactivity_warning"].as_bool(), Some(false));
 }

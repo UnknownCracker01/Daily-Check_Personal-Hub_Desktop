@@ -397,8 +397,58 @@ export const SettingsScreen: React.FC<{
           </div>
 
           <div className="card">
-            <h3 className="card-title mb-2">Security Posture</h3>
-            <p className="small muted">
+            <h3 className="card-title mb-2">Inactivity Auto-Delete Policy</h3>
+            <p className="small muted mb-3">
+              Protect this device by automatically removing encrypted accounts that remain locked for too long.
+              An amber countdown warning appears on the Login screen when 14 days or fewer remain.
+            </p>
+            <label className="flex-row small mb-3" style={{ cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={prefs.auto_delete_enabled !== false}
+                onChange={(e) => updatePref('auto_delete_enabled', e.target.checked)}
+              />
+              <span>Auto-delete this profile if inactive (default: enabled, 90 days)</span>
+            </label>
+            <div className="field">
+              <label className="field-label" htmlFor="inactivity-days-input">Inactivity Threshold (days)</label>
+              <div className="flex-row">
+                <select
+                  className="select"
+                  value={String([30, 60, 90, 180, 365].includes(Number(prefs.inactivity_delete_days ?? 90)) ? Number(prefs.inactivity_delete_days ?? 90) : 'custom')}
+                  disabled={prefs.auto_delete_enabled === false}
+                  onChange={(e) => {
+                    if (e.target.value !== 'custom') {
+                      updatePref('inactivity_delete_days', Number(e.target.value));
+                    }
+                  }}
+                >
+                  <option value="30">30 days (1 month)</option>
+                  <option value="60">60 days (2 months)</option>
+                  <option value="90">90 days (3 months — default)</option>
+                  <option value="180">180 days (6 months)</option>
+                  <option value="365">365 days (1 year)</option>
+                  <option value="custom">Custom</option>
+                </select>
+                <input
+                  id="inactivity-days-input"
+                  type="number"
+                  className="input tabular"
+                  style={{ width: 96 }}
+                  min={1}
+                  max={3650}
+                  disabled={prefs.auto_delete_enabled === false}
+                  value={Number(prefs.inactivity_delete_days ?? 90)}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isInteger(n) && n >= 1 && n <= 3650) {
+                      updatePref('inactivity_delete_days', n);
+                    }
+                  }}
+                />
+              </div>
+            </div>
+            <p className="small muted" style={{ marginBottom: 0 }}>
               All data lives in AES-256 SQLCipher inside private <code>0700</code>/<code>0600</code> directories.
               Attached evidence files use random UUID names, extension/magic validation, symlink refusal, and SHA-256 digests.
             </p>

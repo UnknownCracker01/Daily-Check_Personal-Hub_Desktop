@@ -1,5 +1,6 @@
 pub mod backup;
 pub mod migrations;
+pub mod registry;
 pub mod seeders;
 pub mod undo;
 

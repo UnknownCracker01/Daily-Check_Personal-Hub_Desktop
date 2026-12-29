@@ -42,9 +42,32 @@ export interface WriteFreezeStatus {
   started_at?: string | null;
 }
 
+export interface ProfileStatusView {
+  workspace_id: string;
+  display_name: string;
+  preset: 'OfficeWorker' | 'SchoolStudent' | 'CollegeStudent' | string;
+  last_unlocked_ms: number;
+  inactivity_delete_days: number;
+  auto_delete_enabled: boolean;
+  inactive_days: number;
+  days_remaining: number | null;
+  inactivity_warning: boolean;
+}
+
+export interface ExpiredWorkspaceNotice {
+  workspace_id: string;
+  display_name: string;
+  preset: string;
+  inactive_days: number;
+  policy_days: number;
+  removed_at_ms: number;
+  message: string;
+}
+
 export interface VaultStatus {
   initialized: boolean;
   unlocked: boolean;
+  active_workspace_id?: string | null;
   schema_version: number;
   write_freeze: WriteFreezeStatus;
   workspace?: {
@@ -53,6 +76,8 @@ export interface VaultStatus {
     owner_name: string;
     key_epoch: number;
   } | null;
+  profiles?: ProfileStatusView[];
+  removal_notices?: ExpiredWorkspaceNotice[];
   custom_css_policy?: {
     enabled: boolean;
     status?: string;

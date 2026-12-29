@@ -115,3 +115,22 @@ Append-only dated log of engineering decisions, architecture notes, phase comple
   - `npm run test:ui`: **4/4 files, 17/17 tests passed**
   - `npm run verify:hygiene`: **PASSED**
 - **Stop Point**: Committed locally on `main`; NOT pushed and no GitHub Actions run.
+
+## 2026-12-29 — Multi-User Workspace Isolation & 90-Day Inactivity Auto-Delete
+- **Per-Workspace Isolation (`Database/registry.rs`, `AIAgent/Providers/mod.rs`, `Backend/Controllers/mod.rs`)**:
+  - Isolated every user account under `<device_dir>/workspaces/<workspace_id>/` (`0700`/`0600`) with its own `workspace.db`, `vault.json`, `storage/`, and per-workspace OS Keychain namespace `byok:<workspace_id>:<provider>` (with `purge_workspace_provider_keys` cleanup).
+  - Added canonical UUID validation, symlink refusal, and legacy single-workspace auto-migration (`workspace.vault.json` -> `workspaces/<id>/vault.json`).
+  - Locking or switching profiles clears `db`, `master_key`, `active_workspace_id`, and zeroizes the 256-bit RAM session token (Backend + Electron Main `FramedIpcBridge`).
+- **90-Day Inactivity Auto-Delete (`Database/registry.rs`, `Settings/`, `SettingsScreen.tsx`)**:
+  - Added secret-free device metadata index `workspaces/registry.json` (`0600`) storing only `workspace_id`, `display_name`, `preset`, `last_unlocked_ms`, `inactivity_delete_days` (default `90`), `auto_delete_enabled` (default `true`), and one-time `removal_notices`.
+  - Startup cleanup permanently removes expired inactive profiles (`>= inactivity_delete_days`), purges their OS Keychain secrets, records a plain-English removal notice shown once on the Login screen, and leaves active profiles untouched. Profiles with `<= 14 days` remaining display an amber countdown badge.
+  - Added `auto_delete_enabled` and `inactivity_delete_days` (`1..=3650`) to `Settings/defaults.json`, `Settings/preferences.schema.json`, and `SettingsScreen.tsx` (synced back to `workspaces/registry.json` on update).
+- **Multi-User `VaultGate` & Closed IPC Allowlists**:
+  - Added `vault.delete_profile`, `vault.dismiss_notices`, and `vault.create_and_restore` across `Security/Middleware/allowlist.rs`, `Wrap/src/ipcBridge.ts`, and `Docs/AI/IPC_CATALOG.md`, plus native paired `.json`/`.zip` file token handlers in `Wrap/src/main.ts` & `preload.ts`.
+  - Redesigned `VaultGate.tsx` into **Profiles / Sign In** (with preset badges, amber countdown warnings, one-time cleanup banner, inline **Recover with Key**, and explicit **Delete Account** modal), **Sign Up** (with Confirm Passphrase validation), and **Restore Backup** (into new profile). Updated `App.tsx` sidebar footer to show active user and **Switch Profile / Lock**.
+- **Verification**:
+  - `npm run test:rust`: **22/22 integration tests passed** (`Compatibility` [4], `Features` [7], `Integration` [2], `Security` [9])
+  - `npm run build:rust`, `npm run typecheck`, `npm run build`: **PASSED**
+  - `npm run test:ui`: **4/4 files, 18/18 tests passed**
+  - `npm run verify:hygiene`: **PASSED**
+- **Stop Point**: Committed locally on `main`; NOT pushed and no GitHub Actions run (`Docs/Dev/personal-hub-backup-desktop-v3.json` left untracked).

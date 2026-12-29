@@ -11,6 +11,14 @@ The sidebar collapses cleanly to a centered **68px icon rail** with crisp hover 
 - **Intelligence**: `Analytics & Reviews` (interactive Recharts dashboards + editable/deletable frozen monthly/yearly snapshots) & `AI Agent` (BYOK Read Mode, Modify Mode Diff/Undo, Usage Tracker).
 - **System**: `Dropdowns` (manage all categories; default presets are edit/disable-only while custom options can be deleted with safe reassignment), `Plugins` (file-based Ed25519 signed Wasmtime bundles), `Settings` (5 Fluent 2 themes, paired JSON + Storage `.zip` backups, health checks), and `Guide`.
 
+## Multi-User Profiles & 90-Day Inactivity Auto-Delete
+Each account on this device lives in its own isolated encrypted directory under `workspaces/<workspace_id>/` with a separate SQLCipher database (`workspace.db`), vault header (`vault.json`), attachment vault (`storage/`), and OS Keychain namespace (`byok:<workspace_id>:<provider>`).
+- **Profiles / Sign In**: Choose a profile on startup, enter its Master Passphrase, or click **Forgot passphrase? Recover with Key** to reset with your Base32 Recovery Key.
+- **Sign Up**: Create a new isolated profile anytime on the same device (with live Confirm Passphrase matching and a one-time Recovery Key).
+- **Restore Backup**: Create a brand-new profile directly from a paired Database `.json` (and optional Storage `.zip`) backup.
+- **Switch Profile / Lock**: Click **Switch Profile / Lock** in the sidebar footer (or press `Ctrl/Cmd + Shift + L`) to zeroize active keys and return cleanly to the profile picker.
+- **Inactivity Auto-Delete (Default: 90 Days)**: Profiles inactive for 90 days are automatically removed on startup along with their encrypted DB, files, and OS Keychain entries, and a one-time notice is shown on the Login screen. Profiles with `<= 14 days` remaining display an **amber countdown badge**. Customize or pause this policy per user in **Settings → Security & Diagnostics → Inactivity Auto-Delete Policy**.
+
 ## Local Evidence Attachments
 Skills, Learning History, and Rubrics accept **either** a web URL (`http://` / `https://`) **or** a local file (`PDF`, `DOC/DOCX`, `PNG/JPG/WEBP`, `TXT/MD`, up to 25 MiB). Local files are stored privately with random UUID filenames, magic-byte validation, and SHA-256 digests.
 

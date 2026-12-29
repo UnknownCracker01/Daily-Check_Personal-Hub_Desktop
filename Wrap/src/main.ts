@@ -32,6 +32,7 @@ const WRITE_FREEZE_OPS = new Set([
   'storage.export_zip',
   'storage.import_zip',
   'vault.restore_from_backup',
+  'vault.create_and_restore',
 ]);
 
 protocol.registerSchemesAsPrivileged([
@@ -376,6 +377,88 @@ if (app) {
           meta,
         );
         return { ...resp, filename: path.basename(pick.filePaths[0]) };
+      } finally {
+        mainWindow?.webContents.send('hub:write-freeze-changed', { active: false });
+      }
+    });
+
+    ipcMain.handle('hub:pick-storage-zip-token', async (event) => {
+      assertTrustedSender(event);
+      const pick = await dialog.showOpenDialog(mainWindow!, {
+        title: 'Select Evidence Storage Archive (.zip)',
+        properties: ['openFile'],
+        filters: [{ name: 'Storage ZIP Archive', extensions: ['zip'] }],
+      });
+      if (pick.canceled || !pick.filePaths[0]) {
+        return { ok: true, canceled: true };
+      }
+      const chosen = pick.filePaths[0];
+      return {
+        ok: true,
+        filename: path.basename(chosen),
+        _zipToken: registerSelectedFileToken(chosen),
+      };
+    });
+
+    ipcMain.handle('hub:create-and-restore-profile', async (event, opts: {
+      workspace_name: string;
+      owner_name: string;
+      passphrase: string;
+      timezone?: string;
+      week_start?: string;
+      starter_preset?: string;
+      backupFileToken: string;
+      zipFileToken?: string;
+      backup_passphrase?: string;
+    }) => {
+      const meta = assertTrustedSender(event);
+      const backupPath = resolveSelectedFileToken(opts.backupFileToken);
+      if (!backupPath) {
+        return {
+          id: 'create-restore-token',
+          ok: false,
+          error: {
+            code: 'INVALID_PATH',
+            message: 'Selected backup JSON file session expired. Please choose the file again.',
+            remediation: 'Click Choose Backup JSON File to select it again.',
+          },
+        };
+      }
+      let zipPath: string | undefined;
+      if (opts.zipFileToken) {
+        zipPath = resolveSelectedFileToken(opts.zipFileToken);
+        if (!zipPath) {
+          return {
+            id: 'create-restore-zip-token',
+            ok: false,
+            error: {
+              code: 'INVALID_PATH',
+              message: 'Selected Storage ZIP file session expired. Please choose it again.',
+              remediation: 'Click Choose Storage ZIP (Optional) to select it again.',
+            },
+          };
+        }
+      }
+      mainWindow?.webContents.send('hub:write-freeze-changed', {
+        active: true,
+        reason: 'Creating new profile and restoring paired backup',
+      });
+      try {
+        return await bridge!.invoke(
+          'vault.create_and_restore',
+          {
+            workspace_name: opts.workspace_name,
+            owner_name: opts.owner_name,
+            passphrase: opts.passphrase,
+            timezone: opts.timezone ?? 'UTC',
+            week_start: opts.week_start ?? 'monday',
+            starter_preset: opts.starter_preset ?? 'OfficeWorker',
+            source_path: backupPath,
+            storage_zip_path: zipPath,
+            backup_passphrase: opts.backup_passphrase || undefined,
+          },
+          meta,
+        );
       } finally {
         mainWindow?.webContents.send('hub:write-freeze-changed', { active: false });
       }

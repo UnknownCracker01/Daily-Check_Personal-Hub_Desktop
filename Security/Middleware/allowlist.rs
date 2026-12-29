@@ -17,6 +17,9 @@ pub fn classify_op(op: &str) -> AppResult<OpClass> {
         | "vault.create"
         | "vault.unlock"
         | "vault.recover"
+        | "vault.delete_profile"
+        | "vault.dismiss_notices"
+        | "vault.create_and_restore"
         | "vault.inspect_backup"
         | "vault.restore_from_backup"
         | "diagnostics.redacted" => OpClass::PublicVaultOp,

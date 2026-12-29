@@ -19,6 +19,18 @@ const hubApi = Object.freeze({
   }) => ipcRenderer.invoke('hub:restore-backup-token', opts),
   saveStorageZip: (opts?: { defaultName?: string }) => ipcRenderer.invoke('hub:save-storage-zip', opts),
   pickStorageZip: () => ipcRenderer.invoke('hub:pick-storage-zip'),
+  pickStorageZipToken: () => ipcRenderer.invoke('hub:pick-storage-zip-token'),
+  createAndRestoreProfile: (opts: {
+    workspace_name: string;
+    owner_name: string;
+    passphrase: string;
+    timezone?: string;
+    week_start?: string;
+    starter_preset?: string;
+    backupFileToken: string;
+    zipFileToken?: string;
+    backup_passphrase?: string;
+  }) => ipcRenderer.invoke('hub:create-and-restore-profile', opts),
   saveTextFile: (opts: {
     defaultName: string;
     content: string;

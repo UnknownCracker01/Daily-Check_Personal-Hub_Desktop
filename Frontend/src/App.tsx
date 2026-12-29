@@ -391,17 +391,22 @@ export const App: React.FC = () => {
         </div>
 
         <div className="sidebar-footer" style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
+          {!collapsed && vaultStatus.workspace?.owner_name && (
+            <div className="small muted" style={{ padding: '0 8px 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              Signed in: <strong style={{ color: 'var(--text-primary)' }}>{vaultStatus.workspace.owner_name}</strong>
+            </div>
+          )}
           <button
             type="button"
             className="nav-item"
             onClick={() => ipcInvoke('vault.lock').finally(refreshVaultStatus)}
-            onMouseEnter={(e) => showRailTip('Lock Vault (Ctrl+Shift+L)', e.currentTarget)}
+            onMouseEnter={(e) => showRailTip('Switch Profile / Lock (Ctrl+Shift+L)', e.currentTarget)}
             onMouseLeave={() => setRailTooltip(null)}
-            aria-label="Lock Vault"
-            title="Lock Workspace (Ctrl+Shift+L)"
+            aria-label="Switch Profile / Lock"
+            title="Switch Profile / Lock Workspace (Ctrl+Shift+L)"
           >
             <Lock size={17} />
-            <span className="sidebar-label">Lock Vault</span>
+            <span className="sidebar-label">Switch Profile / Lock</span>
           </button>
         </div>
       </nav>

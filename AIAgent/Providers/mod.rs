@@ -39,6 +39,11 @@ impl AiProvider {
         }
     }
 
+    /// Per-workspace OS Keychain account key (`byok:<workspace_id>:<provider>`).
+    pub fn keyring_account_for_workspace(&self, workspace_id: &str) -> String {
+        format!("byok:{}:{}", workspace_id.trim(), self.as_str())
+    }
+
     pub fn default_model(&self) -> &'static str {
         match self {
             AiProvider::Gemini => "gemini-2.0-flash",
@@ -200,6 +205,7 @@ impl HttpTransport for MockProviderTransport {
 
 pub fn save_provider_key(
     keyring: &dyn KeyringBackend,
+    workspace_id: &str,
     provider: AiProvider,
     raw_key: &str,
 ) -> AppResult<MaskedKeyStatus> {
@@ -210,7 +216,8 @@ pub fn save_provider_key(
             "API key appears too short to be valid.",
         ));
     }
-    keyring.set_secret(provider.keyring_account(), &trimmed)?;
+    let account = provider.keyring_account_for_workspace(workspace_id);
+    keyring.set_secret(&account, &trimmed)?;
     Ok(MaskedKeyStatus {
         provider: provider.as_str().to_string(),
         configured: true,
@@ -218,14 +225,31 @@ pub fn save_provider_key(
     })
 }
 
-pub fn remove_provider_key(keyring: &dyn KeyringBackend, provider: AiProvider) -> AppResult<()> {
-    keyring.delete_secret(provider.keyring_account())
+pub fn remove_provider_key(
+    keyring: &dyn KeyringBackend,
+    workspace_id: &str,
+    provider: AiProvider,
+) -> AppResult<()> {
+    let account = provider.keyring_account_for_workspace(workspace_id);
+    keyring.delete_secret(&account)
 }
 
-pub fn list_provider_statuses(keyring: &dyn KeyringBackend) -> AppResult<Vec<MaskedKeyStatus>> {
+/// Best-effort deletion of all BYOK provider keys belonging to a workspace profile.
+pub fn purge_workspace_provider_keys(keyring: &dyn KeyringBackend, workspace_id: &str) {
+    for provider in [AiProvider::Gemini, AiProvider::Openai, AiProvider::Anthropic] {
+        let account = provider.keyring_account_for_workspace(workspace_id);
+        let _ = keyring.delete_secret(&account);
+    }
+}
+
+pub fn list_provider_statuses(
+    keyring: &dyn KeyringBackend,
+    workspace_id: &str,
+) -> AppResult<Vec<MaskedKeyStatus>> {
     let mut out = Vec::new();
     for provider in [AiProvider::Gemini, AiProvider::Openai, AiProvider::Anthropic] {
-        match keyring.get_secret(provider.keyring_account()) {
+        let account = provider.keyring_account_for_workspace(workspace_id);
+        match keyring.get_secret(&account) {
             Ok(Some(secret)) => out.push(MaskedKeyStatus {
                 provider: provider.as_str().to_string(),
                 configured: true,
@@ -245,13 +269,15 @@ pub fn list_provider_statuses(keyring: &dyn KeyringBackend) -> AppResult<Vec<Mas
 pub async fn call_provider<T: HttpTransport>(
     transport: &T,
     keyring: &dyn KeyringBackend,
+    workspace_id: &str,
     provider: AiProvider,
     model_override: Option<&str>,
     system_prompt: &str,
     user_prompt: &str,
 ) -> AppResult<ProviderCompletion> {
+    let account = provider.keyring_account_for_workspace(workspace_id);
     let api_key = keyring
-        .get_secret(provider.keyring_account())?
+        .get_secret(&account)?
         .ok_or_else(|| {
             AppError::new(
                 ErrorCode::AiKeyMissing,

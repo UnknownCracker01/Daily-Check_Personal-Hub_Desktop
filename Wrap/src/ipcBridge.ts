@@ -32,6 +32,9 @@ export const ALLOWED_IPC_OPS = new Set<string>([
   'vault.create',
   'vault.unlock',
   'vault.recover',
+  'vault.delete_profile',
+  'vault.dismiss_notices',
+  'vault.create_and_restore',
   'vault.lock',
   'vault.change_passphrase',
   'vault.rotate_recovery_key',
@@ -316,7 +319,11 @@ export class FramedIpcBridge {
       });
     });
 
-    if (op === 'vault.lock') {
+    if (
+      op === 'vault.lock' ||
+      (op === 'vault.delete_profile' &&
+        Boolean((resp.data as { locked_active?: boolean } | undefined)?.locked_active))
+    ) {
       this.zeroSessionToken();
     }
     return resp;

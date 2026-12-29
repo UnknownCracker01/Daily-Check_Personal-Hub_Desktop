@@ -14,8 +14,8 @@ use daily_check_ai_agent::modify_mode::{
     approve_proposal, create_proposal, list_proposals, reject_proposal, undo_proposal, ModifyAction,
 };
 use daily_check_ai_agent::providers::{
-    call_provider, list_provider_statuses, remove_provider_key, save_provider_key, AiProvider,
-    HttpTransport, ReqwestHttpsTransport,
+    call_provider, list_provider_statuses, purge_workspace_provider_keys, remove_provider_key,
+    save_provider_key, AiProvider, HttpTransport, ReqwestHttpsTransport,
 };
 use daily_check_ai_agent::read_mode::{assemble_read_context_payload, ReadModeScopes};
 use daily_check_ai_agent::usage_tracker::{get_usage_summary, record_usage};
@@ -23,8 +23,14 @@ use daily_check_analytics::{compute_frozen_period_metrics, DiaryMetricInput, Lea
 use daily_check_database::backup::{
     export_backup, restore_backup, unwrap_maybe_encrypted_backup,
 };
+use daily_check_database::registry::{
+    cleanup_expired_workspaces, delete_workspace_profile, load_registry, safe_workspace_dir,
+    save_registry, validate_workspace_id, workspaces_root_dir, ProfileStatusView,
+    WorkspaceRegistryEntry, WorkspaceRegistryFile, DEFAULT_INACTIVITY_DELETE_DAYS,
+    PROFILE_VAULT_FILENAME,
+};
 use daily_check_database::seeders::{ensure_missing_preset_options, seed_workspace_defaults};
-use daily_check_database::{db_err, now_iso_utc, today_civil_date, WorkspaceDb, VAULT_HEADER_FILENAME};
+use daily_check_database::{db_err, now_iso_utc, today_civil_date, WorkspaceDb};
 use daily_check_error::diagnostics::build_redacted_diagnostic_bundle;
 use daily_check_error::{AppError, AppResult, ErrorCode};
 use daily_check_plugins::{
@@ -56,7 +62,7 @@ use daily_check_storage::{
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -91,7 +97,10 @@ pub struct IpcResponse {
 }
 
 pub struct AppState {
+    /// Device-level root directory (`--workspace-dir`). Individual user accounts live under
+    /// `<workspace_dir>/workspaces/<workspace_id>/` with device registry at `workspaces/registry.json`.
     pub workspace_dir: PathBuf,
+    pub active_workspace_id: Option<String>,
     pub data_root: Option<PathBuf>,
     pub plugin_worker_bin: Option<PathBuf>,
     pub kdf_params: KdfParams,
@@ -99,8 +108,10 @@ pub struct AppState {
     pub master_key: Option<MasterKey>,
     pub session: SessionManager,
     pub throttle: UnlockThrottle,
+    pub throttles: HashMap<String, UnlockThrottle>,
     pub write_freeze: WriteFreezeCoordinator,
     pub keyring: Arc<dyn KeyringBackend>,
+    pub clock_override_ms: Option<i64>,
     pub recent_events: Vec<String>,
 }
 
@@ -129,8 +140,9 @@ impl AppState {
                 })
             });
 
-        Self {
+        let mut s = Self {
             workspace_dir,
+            active_workspace_id: None,
             data_root,
             plugin_worker_bin,
             kdf_params: KdfParams::production(),
@@ -138,10 +150,16 @@ impl AppState {
             master_key: None,
             session: SessionManager::new(),
             throttle: UnlockThrottle::new(),
+            throttles: HashMap::new(),
             write_freeze: WriteFreezeCoordinator::new(),
             keyring: Arc::new(OsKeyringBackend::new()),
+            clock_override_ms: None,
             recent_events: Vec::new(),
+        };
+        if s.workspace_dir.exists() {
+            let _ = s.run_startup_inactivity_cleanup();
         }
+        s
     }
 
     pub fn with_test_overrides(
@@ -155,16 +173,52 @@ impl AppState {
         s
     }
 
-    fn header_path(&self) -> PathBuf {
-        self.workspace_dir.join(VAULT_HEADER_FILENAME)
+    pub fn now_ms(&self) -> i64 {
+        self.clock_override_ms
+            .unwrap_or_else(|| jiff::Timestamp::now().as_millisecond())
     }
 
-    fn read_header(&self) -> AppResult<VaultHeader> {
-        let p = self.header_path();
+    pub fn set_clock_override_ms(&mut self, now_ms: Option<i64>) {
+        self.clock_override_ms = now_ms;
+    }
+
+    pub fn run_startup_inactivity_cleanup(&mut self) -> AppResult<WorkspaceRegistryFile> {
+        let now_ms = self.now_ms();
+        let active_id = self.active_workspace_id.clone();
+        let kr = self.keyring.clone();
+        let reg = cleanup_expired_workspaces(
+            &self.workspace_dir,
+            now_ms,
+            active_id.as_deref(),
+            |ws_id| purge_workspace_provider_keys(kr.as_ref(), ws_id),
+        )?;
+        Ok(reg)
+    }
+
+    pub fn require_active_workspace_id(&self) -> AppResult<String> {
+        self.active_workspace_id.clone().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::VaultLocked,
+                "Workspace is locked. Please unlock first.",
+            )
+        })
+    }
+
+    pub fn active_profile_dir(&self) -> AppResult<PathBuf> {
+        let ws_id = self.require_active_workspace_id()?;
+        safe_workspace_dir(&self.workspace_dir, &ws_id)
+    }
+
+    fn profile_header_path(&self, workspace_id: &str) -> AppResult<PathBuf> {
+        Ok(safe_workspace_dir(&self.workspace_dir, workspace_id)?.join(PROFILE_VAULT_FILENAME))
+    }
+
+    fn read_profile_header(&self, workspace_id: &str) -> AppResult<VaultHeader> {
+        let p = self.profile_header_path(workspace_id)?;
         if !p.exists() {
             return Err(AppError::new(
                 ErrorCode::VaultNotInitialized,
-                "No workspace vault has been created yet.",
+                "Selected workspace profile has not been initialized.",
             ));
         }
         let raw = fs::read_to_string(&p).map_err(|e| {
@@ -177,18 +231,52 @@ impl AppState {
         })
     }
 
-    fn write_header(&self, header: &VaultHeader) -> AppResult<()> {
+    fn write_profile_header(&self, workspace_id: &str, header: &VaultHeader) -> AppResult<()> {
+        let profile_dir = safe_workspace_dir(&self.workspace_dir, workspace_id)?;
+        ensure_private_dir_0700(&self.workspace_dir)?;
+        ensure_private_dir_0700(&workspaces_root_dir(&self.workspace_dir))?;
+        ensure_private_dir_0700(&profile_dir)?;
         let json = serde_json::to_vec_pretty(header).map_err(|e| {
             AppError::new(ErrorCode::InternalError, "Could not serialize vault header.")
                 .with_internal(e.to_string())
         })?;
-        write_private_file_0600(&self.header_path(), &json)
+        write_private_file_0600(&profile_dir.join(PROFILE_VAULT_FILENAME), &json)
+    }
+
+    fn resolve_target_workspace_id(
+        &self,
+        requested: Option<&str>,
+        reg: &WorkspaceRegistryFile,
+    ) -> AppResult<String> {
+        if let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+            let clean = validate_workspace_id(raw)?;
+            let exists_in_reg = reg.profiles.iter().any(|p| p.workspace_id == clean);
+            let exists_on_disk = self.profile_header_path(&clean)?.exists();
+            if !exists_in_reg && !exists_on_disk {
+                return Err(AppError::new(
+                    ErrorCode::NotFound,
+                    "Selected workspace profile was not found on this device.",
+                ));
+            }
+            return Ok(clean);
+        }
+        reg.profiles
+            .iter()
+            .max_by_key(|p| p.last_unlocked_ms)
+            .map(|p| p.workspace_id.clone())
+            .ok_or_else(|| {
+                AppError::new(
+                    ErrorCode::VaultNotInitialized,
+                    "No workspace vault has been created yet.",
+                )
+            })
     }
 
     pub fn lock(&mut self) {
         self.db = None;
         self.master_key = None;
         self.session.clear();
+        self.active_workspace_id = None;
         self.log_event("Workspace locked; session token & master key zeroized.");
     }
 
@@ -273,15 +361,29 @@ impl MasterController {
         match req.op.as_str() {
             // ==================== Public Vault Ops ====================
             "vault.status" => {
-                let initialized = state.header_path().exists();
-                let header_meta = state.read_header().ok().map(|h| {
-                    json!({
-                        "workspace_id": h.workspace_id,
-                        "workspace_name": h.workspace_name,
-                        "owner_name": h.owner_name,
-                        "key_epoch": h.key_epoch
-                    })
-                });
+                let reg = state.run_startup_inactivity_cleanup()?;
+                let now_ms = state.now_ms();
+                let mut profiles: Vec<ProfileStatusView> = reg
+                    .profiles
+                    .iter()
+                    .map(|entry| entry.to_status_view(now_ms))
+                    .collect();
+                profiles.sort_by(|a, b| b.last_unlocked_ms.cmp(&a.last_unlocked_ms));
+
+                let active_id = state.active_workspace_id.clone();
+                let meta_target = active_id
+                    .clone()
+                    .or_else(|| profiles.first().map(|p| p.workspace_id.clone()));
+                let header_meta = meta_target
+                    .and_then(|id| state.read_profile_header(&id).ok())
+                    .map(|h| {
+                        json!({
+                            "workspace_id": h.workspace_id,
+                            "workspace_name": h.workspace_name,
+                            "owner_name": h.owner_name,
+                            "key_epoch": h.key_epoch
+                        })
+                    });
                 let custom_policy = state
                     .data_root
                     .as_ref()
@@ -290,11 +392,14 @@ impl MasterController {
                     .unwrap_or_else(|| json!({ "enabled": false }));
                 Ok((
                     json!({
-                        "initialized": initialized,
+                        "initialized": !profiles.is_empty(),
                         "unlocked": state.db.is_some() && state.session.is_active(),
+                        "active_workspace_id": active_id,
                         "schema_version": CURRENT_SCHEMA_VERSION,
                         "write_freeze": state.write_freeze.status(),
                         "workspace": header_meta,
+                        "profiles": profiles,
+                        "removal_notices": reg.removal_notices,
                         "custom_css_policy": custom_policy
                     }),
                     None,
@@ -302,13 +407,9 @@ impl MasterController {
             }
 
             "vault.create" => {
-                if state.header_path().exists() {
-                    return Err(AppError::new(
-                        ErrorCode::VaultAlreadyInitialized,
-                        "A workspace already exists in this folder.",
-                    ));
+                if state.db.is_some() || state.session.is_active() {
+                    state.lock();
                 }
-                ensure_private_dir_0700(&state.workspace_dir)?;
                 let ws_name = validate_text("workspace_name", p["workspace_name"].as_str().unwrap_or("My Personal Hub"), 120, true)?;
                 let owner = validate_text("owner_name", p["owner_name"].as_str().unwrap_or("Owner"), 120, true)?;
                 let passphrase = p["passphrase"].as_str().unwrap_or("");
@@ -318,19 +419,39 @@ impl MasterController {
 
                 let (header, master_key, recovery_key) =
                     VaultHeader::create_new(ws_name.clone(), owner.clone(), passphrase, state.kdf_params)?;
-                let db = WorkspaceDb::open_encrypted(&state.workspace_dir, &master_key)?;
+                let ws_id = validate_workspace_id(&header.workspace_id)?;
+                let profile_dir = safe_workspace_dir(&state.workspace_dir, &ws_id)?;
+                ensure_private_dir_0700(&state.workspace_dir)?;
+                ensure_private_dir_0700(&workspaces_root_dir(&state.workspace_dir))?;
+                ensure_private_dir_0700(&profile_dir)?;
+
+                let db = WorkspaceDb::open_encrypted(&profile_dir, &master_key)?;
                 seed_workspace_defaults(&db, preset, timezone, week_start, state.data_root.as_deref())?;
-                state.write_header(&header)?;
+                state.write_profile_header(&ws_id, &header)?;
+
+                let now_ms = state.now_ms();
+                let mut reg = load_registry(&state.workspace_dir, now_ms)?;
+                reg.profiles.retain(|e| e.workspace_id != ws_id);
+                reg.profiles.push(WorkspaceRegistryEntry {
+                    workspace_id: ws_id.clone(),
+                    display_name: owner.clone(),
+                    preset: preset.to_string(),
+                    last_unlocked_ms: now_ms,
+                    inactivity_delete_days: DEFAULT_INACTIVITY_DELETE_DAYS,
+                    auto_delete_enabled: true,
+                });
+                save_registry(&state.workspace_dir, &reg)?;
 
                 let token = state.session.issue();
                 state.db = Some(db);
                 state.master_key = Some(master_key);
-                state.throttle.record_success();
-                state.log_event("Encrypted SQLCipher workspace created.");
+                state.active_workspace_id = Some(ws_id.clone());
+                state.throttles.remove(&ws_id);
+                state.log_event("Encrypted multi-user SQLCipher workspace created.");
 
                 Ok((
                     json!({
-                        "workspace_id": header.workspace_id,
+                        "workspace_id": ws_id,
                         "workspace_name": ws_name,
                         "owner_name": owner,
                         "recovery_key_once": recovery_key.as_str(),
@@ -341,21 +462,43 @@ impl MasterController {
             }
 
             "vault.unlock" => {
-                state.throttle.check()?;
-                let header = state.read_header()?;
+                let mut reg = state.run_startup_inactivity_cleanup()?;
+                let target_id = state.resolve_target_workspace_id(p["workspace_id"].as_str(), &reg)?;
+                state.throttles.entry(target_id.clone()).or_default().check()?;
+                if state.db.is_some() || state.session.is_active() {
+                    state.lock();
+                }
+                let header = state.read_profile_header(&target_id)?;
                 let passphrase = p["passphrase"].as_str().unwrap_or("");
                 match header.unlock_with_passphrase(passphrase) {
                     Ok(mk) => {
-                        let db = WorkspaceDb::open_encrypted(&state.workspace_dir, &mk)?;
+                        let profile_dir = safe_workspace_dir(&state.workspace_dir, &target_id)?;
+                        let db = WorkspaceDb::open_encrypted(&profile_dir, &mk)?;
                         let _ = ensure_missing_preset_options(&db, state.data_root.as_deref());
+                        let now_ms = state.now_ms();
+                        if let Some(entry) = reg.profiles.iter_mut().find(|e| e.workspace_id == target_id) {
+                            entry.last_unlocked_ms = now_ms;
+                        } else {
+                            reg.profiles.push(WorkspaceRegistryEntry {
+                                workspace_id: target_id.clone(),
+                                display_name: header.owner_name.clone(),
+                                preset: "OfficeWorker".to_string(),
+                                last_unlocked_ms: now_ms,
+                                inactivity_delete_days: DEFAULT_INACTIVITY_DELETE_DAYS,
+                                auto_delete_enabled: true,
+                            });
+                        }
+                        save_registry(&state.workspace_dir, &reg)?;
+
                         let token = state.session.issue();
                         state.db = Some(db);
                         state.master_key = Some(mk);
-                        state.throttle.record_success();
+                        state.active_workspace_id = Some(target_id.clone());
+                        state.throttles.entry(target_id.clone()).or_default().record_success();
                         state.log_event("Workspace unlocked.");
                         Ok((
                             json!({
-                                "workspace_id": header.workspace_id,
+                                "workspace_id": target_id,
                                 "workspace_name": header.workspace_name,
                                 "owner_name": header.owner_name,
                                 "key_epoch": header.key_epoch
@@ -364,7 +507,11 @@ impl MasterController {
                         ))
                     }
                     Err(e) => {
-                        let delay = state.throttle.record_failure();
+                        let delay = state
+                            .throttles
+                            .entry(target_id)
+                            .or_default()
+                            .record_failure();
                         if delay > 0 {
                             Err(e.with_retry_after(delay))
                         } else {
@@ -375,18 +522,32 @@ impl MasterController {
             }
 
             "vault.recover" => {
-                let mut header = state.read_header()?;
+                let mut reg = state.run_startup_inactivity_cleanup()?;
+                let target_id = state.resolve_target_workspace_id(p["workspace_id"].as_str(), &reg)?;
+                if state.db.is_some() || state.session.is_active() {
+                    state.lock();
+                }
+                let mut header = state.read_profile_header(&target_id)?;
                 let recovery_key = p["recovery_key"].as_str().unwrap_or("");
                 let new_passphrase = p["new_passphrase"].as_str().unwrap_or("");
                 let mk = header.unlock_with_recovery_key(recovery_key)?;
                 let new_recovery = header.rotate_keys(&mk, new_passphrase, state.kdf_params)?;
-                let db = WorkspaceDb::open_encrypted(&state.workspace_dir, &mk)?;
+                let profile_dir = safe_workspace_dir(&state.workspace_dir, &target_id)?;
+                let db = WorkspaceDb::open_encrypted(&profile_dir, &mk)?;
                 let _ = ensure_missing_preset_options(&db, state.data_root.as_deref());
-                state.write_header(&header)?;
+                state.write_profile_header(&target_id, &header)?;
+
+                let now_ms = state.now_ms();
+                if let Some(entry) = reg.profiles.iter_mut().find(|e| e.workspace_id == target_id) {
+                    entry.last_unlocked_ms = now_ms;
+                }
+                save_registry(&state.workspace_dir, &reg)?;
+
                 let token = state.session.issue();
                 state.db = Some(db);
                 state.master_key = Some(mk);
-                state.throttle.record_success();
+                state.active_workspace_id = Some(target_id.clone());
+                state.throttles.entry(target_id).or_default().record_success();
                 state.log_event("Workspace recovered and keys rotated.");
                 Ok((
                     json!({
@@ -397,28 +558,187 @@ impl MasterController {
                 ))
             }
 
+            "vault.delete_profile" => {
+                if !p["confirm_delete"].as_bool().unwrap_or(false) {
+                    return Err(AppError::new(
+                        ErrorCode::ValidationFailed,
+                        "Explicit deletion confirmation is required before removing an account.",
+                    ));
+                }
+                let target_id = validate_workspace_id(p["workspace_id"].as_str().unwrap_or(""))?;
+                let was_active = state.active_workspace_id.as_deref() == Some(target_id.as_str());
+                if was_active {
+                    state.lock();
+                }
+                let kr = state.keyring.clone();
+                let now_ms = state.now_ms();
+                delete_workspace_profile(&state.workspace_dir, &target_id, now_ms, |id| {
+                    purge_workspace_provider_keys(kr.as_ref(), id)
+                })?;
+                state.throttles.remove(&target_id);
+                state.log_event("Workspace profile deleted and OS Keychain secrets purged.");
+                Ok((
+                    json!({
+                        "deleted": true,
+                        "workspace_id": target_id,
+                        "locked_active": was_active
+                    }),
+                    None,
+                ))
+            }
+
+            "vault.dismiss_notices" => {
+                let now_ms = state.now_ms();
+                let mut reg = load_registry(&state.workspace_dir, now_ms)?;
+                if let Some(ws_id) = p["workspace_id"].as_str().filter(|s| !s.trim().is_empty()) {
+                    reg.removal_notices.retain(|n| n.workspace_id != ws_id);
+                } else {
+                    reg.removal_notices.clear();
+                }
+                save_registry(&state.workspace_dir, &reg)?;
+                Ok((json!({ "dismissed": true }), None))
+            }
+
+            "vault.create_and_restore" => {
+                let raw_bytes = if let Some(src) = p["source_path"].as_str().filter(|s| !s.trim().is_empty()) {
+                    let safe = validate_safe_path(std::path::Path::new(src))?;
+                    fs::read(&safe).map_err(|e| {
+                        AppError::new(ErrorCode::InvalidPath, "Could not read selected backup JSON file.")
+                            .with_internal(e.to_string())
+                    })?
+                } else {
+                    p["backup_json"].as_str().unwrap_or("").as_bytes().to_vec()
+                };
+                if raw_bytes.is_empty() {
+                    return Err(AppError::new(
+                        ErrorCode::ValidationFailed,
+                        "Select a backup JSON file before restoring into a new profile.",
+                    ));
+                }
+                let backup_pass = p["backup_passphrase"].as_str();
+                // Pre-validate backup before touching disk so bad passphrase/corrupt files leave zero orphan dirs
+                let unwrapped = unwrap_maybe_encrypted_backup(&raw_bytes, backup_pass)?;
+                let _preview = inspect_backup_json(&unwrapped)?;
+
+                let storage_zip_path = if let Some(zp) = p["storage_zip_path"].as_str().filter(|s| !s.trim().is_empty()) {
+                    let safe_zip = validate_safe_path(std::path::Path::new(zp))?;
+                    if !safe_zip.exists() {
+                        return Err(AppError::new(
+                            ErrorCode::InvalidPath,
+                            "Selected Storage ZIP file does not exist.",
+                        ));
+                    }
+                    Some(safe_zip)
+                } else {
+                    None
+                };
+
+                let ws_name = validate_text("workspace_name", p["workspace_name"].as_str().unwrap_or("Restored Personal Hub"), 120, true)?;
+                let owner = validate_text("owner_name", p["owner_name"].as_str().unwrap_or("Owner"), 120, true)?;
+                let passphrase = p["passphrase"].as_str().unwrap_or("");
+                let timezone = p["timezone"].as_str().unwrap_or("UTC");
+                let week_start = p["week_start"].as_str().unwrap_or("monday");
+                let preset = p["starter_preset"].as_str().unwrap_or("OfficeWorker");
+
+                if state.db.is_some() || state.session.is_active() {
+                    state.lock();
+                }
+
+                let (header, master_key, recovery_key) =
+                    VaultHeader::create_new(ws_name.clone(), owner.clone(), passphrase, state.kdf_params)?;
+                let ws_id = validate_workspace_id(&header.workspace_id)?;
+                let profile_dir = safe_workspace_dir(&state.workspace_dir, &ws_id)?;
+                ensure_private_dir_0700(&state.workspace_dir)?;
+                ensure_private_dir_0700(&workspaces_root_dir(&state.workspace_dir))?;
+                ensure_private_dir_0700(&profile_dir)?;
+
+                let mut db = WorkspaceDb::open_encrypted(&profile_dir, &master_key)?;
+                seed_workspace_defaults(&db, preset, timezone, week_start, state.data_root.as_deref())?;
+                let freeze = state.write_freeze.clone();
+                let restored = restore_backup(&mut db, &freeze, &raw_bytes, backup_pass, true, true, true)?;
+                let imported_storage_files = if let Some(ref zip_path) = storage_zip_path {
+                    import_storage_zip(db.conn_mut(), &profile_dir, &freeze, true, zip_path)?.imported_files
+                } else {
+                    0
+                };
+                let prefs = get_settings_map(db.conn()).unwrap_or_default();
+                let eff_preset = prefs
+                    .get("starter_preset")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(preset)
+                    .to_string();
+                let eff_days = prefs
+                    .get("inactivity_delete_days")
+                    .and_then(|v| v.as_u64())
+                    .map(|d| d.clamp(1, 3650) as u32)
+                    .unwrap_or(DEFAULT_INACTIVITY_DELETE_DAYS);
+                let eff_auto_del = prefs
+                    .get("auto_delete_enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+
+                state.write_profile_header(&ws_id, &header)?;
+
+                let now_ms = state.now_ms();
+                let mut reg = load_registry(&state.workspace_dir, now_ms)?;
+                reg.profiles.retain(|e| e.workspace_id != ws_id);
+                reg.profiles.push(WorkspaceRegistryEntry {
+                    workspace_id: ws_id.clone(),
+                    display_name: owner.clone(),
+                    preset: eff_preset.clone(),
+                    last_unlocked_ms: now_ms,
+                    inactivity_delete_days: eff_days,
+                    auto_delete_enabled: eff_auto_del,
+                });
+                save_registry(&state.workspace_dir, &reg)?;
+
+                let storage_status = compute_storage_link_status(db.conn(), &profile_dir).ok();
+                let token = state.session.issue();
+                state.db = Some(db);
+                state.master_key = Some(master_key);
+                state.active_workspace_id = Some(ws_id.clone());
+                state.log_event("New profile created and restored from backup under Write-Freeze lock.");
+
+                let mut out = json!({
+                    "workspace_id": ws_id,
+                    "workspace_name": ws_name,
+                    "owner_name": owner,
+                    "starter_preset": eff_preset,
+                    "recovery_key_once": recovery_key.as_str(),
+                    "restored_records": restored.restored_records,
+                    "restored_tables": restored.restored_tables,
+                    "imported_storage_files": imported_storage_files
+                });
+                if let Some(st) = storage_status {
+                    out["storage_status"] = serde_json::to_value(st).unwrap();
+                }
+                Ok((out, Some(token.as_str().to_string())))
+            }
+
             "vault.lock" => {
                 state.lock();
                 Ok((json!({ "locked": true }), None))
             }
 
             "vault.change_passphrase" => {
-                let mut header = state.read_header()?;
+                let ws_id = state.require_active_workspace_id()?;
+                let mut header = state.read_profile_header(&ws_id)?;
                 let new_pass = p["new_passphrase"].as_str().unwrap_or("");
                 let mk = state.master_key.as_ref().ok_or_else(|| {
                     AppError::new(ErrorCode::VaultLocked, "Workspace is locked.")
                 })?;
                 header.change_passphrase(mk, new_pass, state.kdf_params)?;
-                state.write_header(&header)?;
+                state.write_profile_header(&ws_id, &header)?;
                 Ok((json!({ "updated": true }), None))
             }
 
             "vault.rotate_recovery_key" => {
-                let mut header = state.read_header()?;
+                let ws_id = state.require_active_workspace_id()?;
+                let mut header = state.read_profile_header(&ws_id)?;
                 let current_pass = p["current_passphrase"].as_str().unwrap_or("");
                 let mk = header.unlock_with_passphrase(current_pass)?;
                 let new_recovery = header.rotate_keys(&mk, current_pass, state.kdf_params)?;
-                state.write_header(&header)?;
+                state.write_profile_header(&ws_id, &header)?;
                 let new_token = state.session.issue();
                 Ok((
                     json!({
@@ -443,8 +763,8 @@ impl MasterController {
                 let unwrapped = unwrap_maybe_encrypted_backup(&raw_bytes, passphrase)?;
                 let preview = inspect_backup_json(&unwrapped)?;
                 let mut val = serde_json::to_value(preview).unwrap();
-                if let Some(db) = state.db.as_ref() {
-                    if let Ok(st) = compute_storage_link_status(db.conn(), &state.workspace_dir) {
+                if let (Some(db), Ok(profile_dir)) = (state.db.as_ref(), state.active_profile_dir()) {
+                    if let Ok(st) = compute_storage_link_status(db.conn(), &profile_dir) {
                         val["storage_status"] = serde_json::to_value(st).unwrap();
                     }
                 }
@@ -466,7 +786,7 @@ impl MasterController {
                 let mig_ok = p["migration_confirmed"].as_bool().unwrap_or(false);
                 let keep_notes = p["preserve_dropped_notes"].as_bool().unwrap_or(true);
                 let freeze = state.write_freeze.clone();
-                let ws_dir = state.workspace_dir.clone();
+                let profile_dir = state.active_profile_dir()?;
 
                 let db = state.db.as_mut().ok_or_else(|| {
                     AppError::new(
@@ -483,7 +803,7 @@ impl MasterController {
                     mig_ok,
                     keep_notes,
                 )?;
-                let storage_status = compute_storage_link_status(db.conn(), &ws_dir).ok();
+                let storage_status = compute_storage_link_status(db.conn(), &profile_dir).ok();
                 let mut out = serde_json::to_value(res).unwrap();
                 if let Some(st) = storage_status {
                     out["storage_status"] = serde_json::to_value(st).unwrap();
@@ -1437,9 +1757,33 @@ impl MasterController {
                 ))
             }
             "settings.update" => {
-                let db = require_db(&state)?;
-                let now = now_iso_utc();
+                let active_ws_id = state.require_active_workspace_id()?;
+                let now_ms = state.now_ms();
                 if let Some(obj) = p.as_object() {
+                    if let Some(v) = obj.get("inactivity_delete_days") {
+                        let d = v.as_i64().ok_or_else(|| {
+                            AppError::new(
+                                ErrorCode::ValidationFailed,
+                                "inactivity_delete_days must be an integer between 1 and 3650.",
+                            )
+                        })?;
+                        if !(1..=3650).contains(&d) {
+                            return Err(AppError::new(
+                                ErrorCode::ValidationFailed,
+                                "Inactivity auto-delete threshold must be between 1 and 3650 days.",
+                            ));
+                        }
+                    }
+                    if let Some(v) = obj.get("auto_delete_enabled") {
+                        if !v.is_boolean() {
+                            return Err(AppError::new(
+                                ErrorCode::ValidationFailed,
+                                "auto_delete_enabled must be true or false.",
+                            ));
+                        }
+                    }
+                    let db = require_db(&state)?;
+                    let now = now_iso_utc();
                     for (k, v) in obj {
                         db.conn()
                             .execute(
@@ -1448,6 +1792,25 @@ impl MasterController {
                                 params![k, v.to_string(), now],
                             )
                             .map_err(db_err)?;
+                    }
+                    // Sync inactivity policy & profile metadata back to workspaces/registry.json
+                    let needs_registry_sync = obj.contains_key("inactivity_delete_days")
+                        || obj.contains_key("auto_delete_enabled")
+                        || obj.contains_key("starter_preset");
+                    if needs_registry_sync {
+                        let mut reg = load_registry(&state.workspace_dir, now_ms)?;
+                        if let Some(entry) = reg.profiles.iter_mut().find(|e| e.workspace_id == active_ws_id) {
+                            if let Some(d) = obj.get("inactivity_delete_days").and_then(|v| v.as_u64()) {
+                                entry.inactivity_delete_days = d.clamp(1, 3650) as u32;
+                            }
+                            if let Some(en) = obj.get("auto_delete_enabled").and_then(|v| v.as_bool()) {
+                                entry.auto_delete_enabled = en;
+                            }
+                            if let Some(pr) = obj.get("starter_preset").and_then(|v| v.as_str()) {
+                                entry.preset = pr.to_string();
+                            }
+                            save_registry(&state.workspace_dir, &reg)?;
+                        }
                     }
                 }
                 Ok((json!({ "updated": true }), None))
@@ -1468,8 +1831,9 @@ impl MasterController {
 
             // ==================== Local Evidence Storage ====================
             "storage.status" => {
+                let profile_dir = state.active_profile_dir()?;
                 let db = require_db(&state)?;
-                let st = compute_storage_link_status(db.conn(), &state.workspace_dir)?;
+                let st = compute_storage_link_status(db.conn(), &profile_dir)?;
                 Ok((serde_json::to_value(st).unwrap(), None))
             }
             "storage.list" => {
@@ -1484,37 +1848,42 @@ impl MasterController {
                 Ok((serde_json::to_value(meta).unwrap(), None))
             }
             "storage.attach_file" => {
+                let profile_dir = state.active_profile_dir()?;
                 let db = require_db(&state)?;
                 let src = p["source_path"].as_str().unwrap_or("");
-                let meta = attach_local_file(db.conn(), &state.workspace_dir, std::path::Path::new(src))?;
+                let meta = attach_local_file(db.conn(), &profile_dir, std::path::Path::new(src))?;
                 state.log_event("Evidence file validated and stored locally (0600).");
                 Ok((serde_json::to_value(meta).unwrap(), None))
             }
             "storage.preview" => {
+                let profile_dir = state.active_profile_dir()?;
                 let db = require_db(&state)?;
                 let id = p["file_id"].as_str().unwrap_or("");
-                let prev = preview_evidence_file(db.conn(), &state.workspace_dir, id)?;
+                let prev = preview_evidence_file(db.conn(), &profile_dir, id)?;
                 Ok((serde_json::to_value(prev).unwrap(), None))
             }
             "storage.resolve_open_path" => {
+                let profile_dir = state.active_profile_dir()?;
                 let db = require_db(&state)?;
                 let id = p["file_id"].as_str().unwrap_or("");
-                let verified_path = resolve_verified_open_path(db.conn(), &state.workspace_dir, id)?;
+                let verified_path = resolve_verified_open_path(db.conn(), &profile_dir, id)?;
                 Ok((json!({ "path": verified_path.to_string_lossy() }), None))
             }
             "storage.delete_file" => {
+                let profile_dir = state.active_profile_dir()?;
                 let db = require_db(&state)?;
                 let id = p["file_id"].as_str().unwrap_or("");
                 let clear_refs = p["clear_references"].as_bool().unwrap_or(false);
-                delete_evidence_file(db.conn(), &state.workspace_dir, id, clear_refs)?;
+                delete_evidence_file(db.conn(), &profile_dir, id, clear_refs)?;
                 Ok((json!({ "deleted": true }), None))
             }
             "storage.export_zip" => {
                 let ask_first = p["ask_first_confirmed"].as_bool().unwrap_or(false);
                 let dest = p["dest_path"].as_str().unwrap_or("");
                 let freeze = state.write_freeze.clone();
+                let profile_dir = state.active_profile_dir()?;
                 let db = require_db(&state)?;
-                let res = export_storage_zip(db.conn(), &state.workspace_dir, &freeze, ask_first, std::path::Path::new(dest))?;
+                let res = export_storage_zip(db.conn(), &profile_dir, &freeze, ask_first, std::path::Path::new(dest))?;
                 state.log_event("Evidence storage ZIP exported under Write-Freeze lock.");
                 Ok((serde_json::to_value(res).unwrap(), None))
             }
@@ -1522,9 +1891,9 @@ impl MasterController {
                 let ask_first = p["ask_first_confirmed"].as_bool().unwrap_or(false);
                 let src = p["source_path"].as_str().unwrap_or("");
                 let freeze = state.write_freeze.clone();
-                let ws_dir = state.workspace_dir.clone();
+                let profile_dir = state.active_profile_dir()?;
                 let db = state.db.as_mut().ok_or_else(|| AppError::new(ErrorCode::VaultLocked, "Workspace is locked."))?;
-                let res = import_storage_zip(db.conn_mut(), &ws_dir, &freeze, ask_first, std::path::Path::new(src))?;
+                let res = import_storage_zip(db.conn_mut(), &profile_dir, &freeze, ask_first, std::path::Path::new(src))?;
                 state.log_event("Evidence storage ZIP imported safely under Write-Freeze lock.");
                 Ok((serde_json::to_value(res).unwrap(), None))
             }
@@ -1537,13 +1906,14 @@ impl MasterController {
                 let dest_path = p["dest_path"].as_str().filter(|s| !s.trim().is_empty()).map(String::from);
                 let freeze = state.write_freeze.clone();
                 let kdf = state.kdf_params;
+                let profile_dir = state.active_profile_dir()?;
                 let db = require_db(&state)?;
                 let res = export_backup(db, &freeze, ask_first, backup_pass, allow_plain, kdf)?;
                 if let Some(ref dest) = dest_path {
                     let safe = validate_safe_path(std::path::Path::new(dest))?;
                     write_private_file_0600(&safe, res.payload_json.as_bytes())?;
                 }
-                let storage_status = compute_storage_link_status(db.conn(), &state.workspace_dir).ok();
+                let storage_status = compute_storage_link_status(db.conn(), &profile_dir).ok();
                 state.log_event("Backup exported under Write-Freeze lock.");
                 let mut val = serde_json::to_value(&res).unwrap();
                 if let Some(ref dest) = dest_path {
@@ -1569,10 +1939,10 @@ impl MasterController {
                 let mig_ok = p["migration_confirmed"].as_bool().unwrap_or(false);
                 let keep_notes = p["preserve_dropped_notes"].as_bool().unwrap_or(true);
                 let freeze = state.write_freeze.clone();
-                let ws_dir = state.workspace_dir.clone();
+                let profile_dir = state.active_profile_dir()?;
                 let db = state.db.as_mut().ok_or_else(|| AppError::new(ErrorCode::VaultLocked, "Workspace is locked."))?;
                 let res = restore_backup(db, &freeze, &raw_bytes, backup_pass, ask_first, mig_ok, keep_notes)?;
-                let storage_status = compute_storage_link_status(db.conn(), &ws_dir).ok();
+                let storage_status = compute_storage_link_status(db.conn(), &profile_dir).ok();
                 state.log_event("Backup restored via Setter under Write-Freeze lock.");
                 let mut val = serde_json::to_value(res).unwrap();
                 if let Some(st) = storage_status {
@@ -1583,29 +1953,33 @@ impl MasterController {
 
             // ==================== AI Agent (BYOK) ====================
             "ai.status" => {
-                let statuses = list_provider_statuses(state.keyring.as_ref())?;
+                let ws_id = state.require_active_workspace_id()?;
+                let statuses = list_provider_statuses(state.keyring.as_ref(), &ws_id)?;
                 Ok((json!({ "providers": statuses }), None))
             }
             "ai.key.save" => {
+                let ws_id = state.require_active_workspace_id()?;
                 let prov = parse_provider(p["provider"].as_str().unwrap_or("gemini"))?;
                 let raw_key = p["api_key"].as_str().unwrap_or("");
-                let status = save_provider_key(state.keyring.as_ref(), prov, raw_key)?;
+                let status = save_provider_key(state.keyring.as_ref(), &ws_id, prov, raw_key)?;
                 Ok((serde_json::to_value(status).unwrap(), None))
             }
             "ai.key.remove" => {
+                let ws_id = state.require_active_workspace_id()?;
                 let prov = parse_provider(p["provider"].as_str().unwrap_or("gemini"))?;
-                remove_provider_key(state.keyring.as_ref(), prov)?;
+                remove_provider_key(state.keyring.as_ref(), &ws_id, prov)?;
                 Ok((json!({ "removed": true }), None))
             }
             "ai.key.test" => {
+                let ws_id = state.require_active_workspace_id()?;
                 let prov = parse_provider(p["provider"].as_str().unwrap_or("gemini"))?;
                 let model = p["model"].as_str();
                 let kr = state.keyring.clone();
                 let res = if let Some(t) = custom_transport {
-                    call_provider(t, kr.as_ref(), prov, model, "Reply OK.", "Ping").await?
+                    call_provider(t, kr.as_ref(), &ws_id, prov, model, "Reply OK.", "Ping").await?
                 } else {
                     let t = ReqwestHttpsTransport::new()?;
-                    call_provider(&t, kr.as_ref(), prov, model, "Reply OK.", "Ping").await?
+                    call_provider(&t, kr.as_ref(), &ws_id, prov, model, "Reply OK.", "Ping").await?
                 };
                 if let Some(db) = state.db.as_ref() {
                     let _ = record_usage(db.conn(), prov, &res.model, "test_connection", res.input_tokens, res.output_tokens, "Key connection test");
@@ -1620,6 +1994,7 @@ impl MasterController {
                 Ok((json!({ "wrapped_payload": payload }), None))
             }
             "ai.read.ask" => {
+                let ws_id = state.require_active_workspace_id()?;
                 let prov = parse_provider(p["provider"].as_str().unwrap_or("gemini"))?;
                 let model = p["model"].as_str();
                 let question = p["question"].as_str().unwrap_or("");
@@ -1632,16 +2007,17 @@ impl MasterController {
                 let user_prompt = format!("{wrapped}\n\nUser question: {question}");
                 let kr = state.keyring.clone();
                 let completion = if let Some(t) = custom_transport {
-                    call_provider(t, kr.as_ref(), prov, model, system_prompt, &user_prompt).await?
+                    call_provider(t, kr.as_ref(), &ws_id, prov, model, system_prompt, &user_prompt).await?
                 } else {
                     let t = ReqwestHttpsTransport::new()?;
-                    call_provider(&t, kr.as_ref(), prov, model, system_prompt, &user_prompt).await?
+                    call_provider(&t, kr.as_ref(), &ws_id, prov, model, system_prompt, &user_prompt).await?
                 };
                 let db = require_db(&state)?;
                 let usage = record_usage(db.conn(), prov, &completion.model, "read", completion.input_tokens, completion.output_tokens, question)?;
                 Ok((json!({ "answer": completion.text, "usage": usage }), None))
             }
             "ai.modify.propose" => {
+                let ws_id = state.require_active_workspace_id()?;
                 let prov_str = p["provider"].as_str().unwrap_or("gemini").to_string();
                 let mut model_str = p["model"].as_str().unwrap_or("").to_string();
                 let mut summary = p["summary"].as_str().unwrap_or("Proposed workspace edit").to_string();
@@ -1673,10 +2049,10 @@ impl MasterController {
                         let model_opt = if model_str.is_empty() { None } else { Some(model_str.as_str()) };
                         let kr = state.keyring.clone();
                         let completion = if let Some(t) = custom_transport {
-                            call_provider(t, kr.as_ref(), prov, model_opt, sys_prompt, &user_prompt).await?
+                            call_provider(t, kr.as_ref(), &ws_id, prov, model_opt, sys_prompt, &user_prompt).await?
                         } else {
                             let t = ReqwestHttpsTransport::new()?;
-                            call_provider(&t, kr.as_ref(), prov, model_opt, sys_prompt, &user_prompt).await?
+                            call_provider(&t, kr.as_ref(), &ws_id, prov, model_opt, sys_prompt, &user_prompt).await?
                         };
                         model_str = completion.model;
                         let cleaned = strip_json_code_fence(&completion.text);
