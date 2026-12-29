@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { BookHeart, ChevronLeft, ChevronRight, Plus, Save, Search, Trash2 } from 'lucide-react';
 import { ipcInvoke } from '../../src/ipc/client';
 import type { CalendarEvent, DiaryEntry, DropdownOption, LearningRecord, TaskRecord } from '../../src/types';
-import { todayIso } from '../../src/types';
+import { resolveOptionLabel, todayIso } from '../../src/types';
 import { HeaderFilterBar, OfflineImageSlot, SelectWithManage } from '../SharedUI/Primitives';
 
 interface DiaryBundle {
@@ -247,7 +247,7 @@ export const DiaryScreen: React.FC<{
                       <span className="tabular">{p.entry_date}</span>
                     </button>
                     <div className="row-actions">
-                      <span className="badge badge-accent">{p.mood}</span>
+                      <span className="badge badge-accent">{resolveOptionLabel(options, 'mood', p.mood)}</span>
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"

@@ -284,14 +284,36 @@ async fn framed_ipc_multi_user_switch_policy_update_and_manual_delete() {
     assert_eq!(p1["days_remaining"].as_i64(), Some(10));
     assert_eq!(p1["inactivity_warning"].as_bool(), Some(true));
 
-    // Manual delete of WorkerB requires confirm_delete=true and removes only WorkerB
+    // Manual delete of WorkerB MUST fail without passphrase/recovery_key
+    let del_no_auth = send(
+        &mut client_w,
+        &mut client_r,
+        &IpcRequest {
+            id: "del-b-noauth".into(),
+            op: "vault.delete_profile".into(),
+            payload: json!({ "workspace_id": u2_id, "confirm_delete": true }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        },
+    )
+    .await;
+    assert!(!del_no_auth.ok);
+    assert_eq!(del_no_auth.error.unwrap().code, ErrorCode::InvalidPassphrase);
+    assert!(dir.path().join("workspaces").join(&u2_id).exists());
+
+    // Manual delete with valid passphrase succeeds and removes only WorkerB
     let del = send(
         &mut client_w,
         &mut client_r,
         &IpcRequest {
             id: "del-b".into(),
             op: "vault.delete_profile".into(),
-            payload: json!({ "workspace_id": u2_id, "confirm_delete": true }),
+            payload: json!({
+                "workspace_id": u2_id,
+                "confirm_delete": true,
+                "passphrase": "worker-b-passphrase-456"
+            }),
             session_token: None,
             origin: Some("app://hub".into()),
             is_main_frame: Some(true),

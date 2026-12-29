@@ -9,7 +9,7 @@ This document is the authoritative contract between the build pipeline and `Wrap
 | `Wrap/bin/daily-check-backend` (`.exe` on Win) | **SHIPS** | Compiled release Rust MVC + SQLCipher + Security + Setter + AIAgent + Roadmap + Rubric + Analytics binary |
 | `Wrap/bin/daily-check-plugin-worker` (`.exe` on Win) | **SHIPS** | Isolated out-of-process zero-WASI Wasmtime plugin execution worker |
 | `Dropdowns/**/*.json` | **SHIPS** | Externalized preset option lists (`OfficeWorker`, `SchoolStudent`, `CollegeStudent`) and schema |
-| `Settings/*.json` | **SHIPS** | Default preferences, preferences schema, and write-freeze policy configuration |
+| `Settings/*.json` | **SHIPS** | Default preferences, preferences schema, AI provider model catalog (`ai_providers.json`), and write-freeze policy configuration |
 | `Custom/policy.json` | **SHIPS** | Safe disabled-by-default v1 custom CSS override policy |
 | `LICENSE` | **SHIPS** | Open-source license notice |
 | `Backend/` | **DEV-ONLY** | Rust source code (compiled into `daily-check-backend`) |

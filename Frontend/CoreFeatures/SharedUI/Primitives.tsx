@@ -71,23 +71,35 @@ export const ModalDialog: React.FC<{
   children: React.ReactNode;
 }> = ({ title, subtitle, size = 'md', ariaLabel, onClose, footer, children }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     previousFocusRef.current = document.activeElement as HTMLElement | null;
     const container = dialogRef.current;
+    const body = bodyRef.current;
     if (container) {
-      const firstFocusable = container.querySelector<HTMLElement>(
-        'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      (firstFocusable ?? container).focus();
+      const alreadyInside =
+        document.activeElement &&
+        container.contains(document.activeElement) &&
+        document.activeElement !== container;
+      if (!alreadyInside) {
+        const formSelector =
+          'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+        const firstFocusable =
+          body?.querySelector<HTMLElement>(formSelector) ??
+          container.querySelector<HTMLElement>(formSelector);
+        (firstFocusable ?? container).focus();
+      }
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab' && dialogRef.current) {
@@ -112,9 +124,11 @@ export const ModalDialog: React.FC<{
     document.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('keydown', handleKeyDown, true);
-      previousFocusRef.current?.focus?.();
+      if (previousFocusRef.current && document.contains(previousFocusRef.current)) {
+        previousFocusRef.current.focus();
+      }
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <div
@@ -143,7 +157,7 @@ export const ModalDialog: React.FC<{
             <X size={18} />
           </button>
         </div>
-        <div className="modal-body">{children}</div>
+        <div ref={bodyRef} className="modal-body">{children}</div>
         {footer && <div className="modal-footer">{footer}</div>}
       </div>
     </div>
@@ -314,17 +328,21 @@ export const EvidencePreviewModal: React.FC<{
 }> = ({ fileId, onClose, onError }) => {
   const [preview, setPreview] = useState<EvidencePreviewResult | null>(null);
   const [loading, setLoading] = useState(true);
+  const onCloseRef = useRef(onClose);
+  const onErrorRef = useRef(onError);
+  onCloseRef.current = onClose;
+  onErrorRef.current = onError;
 
   useEffect(() => {
     setLoading(true);
     ipcInvoke<EvidencePreviewResult>('storage.preview', { file_id: fileId })
       .then(setPreview)
       .catch((err: unknown) => {
-        onError((err as { message?: string })?.message ?? 'Could not preview evidence file.');
-        onClose();
+        onErrorRef.current((err as { message?: string })?.message ?? 'Could not preview evidence file.');
+        onCloseRef.current();
       })
       .finally(() => setLoading(false));
-  }, [fileId, onClose, onError]);
+  }, [fileId]);
 
   return (
     <ModalDialog

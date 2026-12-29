@@ -14,6 +14,7 @@
   "auto_lock_idle_minutes": 15,
   "auto_delete_enabled": true,
   "inactivity_delete_days": 90,
+  "has_completed_tour": false,
   "timezone": "UTC",
   "starter_preset": "OfficeWorker"
 }

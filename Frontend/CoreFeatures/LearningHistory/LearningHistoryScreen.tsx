@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { BookOpen, ExternalLink, Paperclip, Pencil, Plus, Trash2 } from 'lucide-react';
 import { ipcInvoke } from '../../src/ipc/client';
 import type { DropdownOption, LearningRecord, SkillRecord, TaskRecord } from '../../src/types';
-import { formatMinutes, todayIso } from '../../src/types';
+import { formatMinutes, resolveOptionLabel, todayIso } from '../../src/types';
 import {
   EmptyState,
   EvidenceAttachmentField,
@@ -122,7 +122,7 @@ export const LearningHistoryScreen: React.FC<{
                     <td><span className="badge badge-accent">{skillName(r.skill_id)}</span></td>
                     <td className="tabular small">{r.end_date}</td>
                     <td className="tabular">{formatMinutes(r.minutes_spent)}</td>
-                    <td className="small muted">{r.activity_type} · {r.learning_mode}</td>
+                    <td className="small muted">{resolveOptionLabel(options, 'learning_activity_type', r.activity_type)} · {resolveOptionLabel(options, 'learning_mode', r.learning_mode)}</td>
                     <td className="small">{r.outcome || '—'}</td>
                     <td>
                       <div className="row-actions">

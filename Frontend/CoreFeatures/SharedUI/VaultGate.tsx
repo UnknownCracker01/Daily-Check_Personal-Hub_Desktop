@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArchiveRestore,
   ArrowLeft,
+  Check,
+  Copy,
   Eye,
   EyeOff,
   FileJson,
@@ -43,6 +45,95 @@ function formatLastUnlocked(ms: number): string {
     });
   } catch {
     return 'Unknown';
+  }
+}
+
+/** Module-level secret input with eye-icon Show/Hide toggle (stable identity preserves focus). */
+const SecretInput: React.FC<{
+  id: string;
+  value: string;
+  onChange: (val: string) => void;
+  visible: boolean;
+  onToggleVisible: () => void;
+  showLabel: string;
+  hideLabel: string;
+  placeholder?: string;
+  className?: string;
+  autoFocus?: boolean;
+  required?: boolean;
+  minLength?: number;
+  ariaInvalid?: boolean;
+  disabled?: boolean;
+  autoComplete?: string;
+}> = ({
+  id,
+  value,
+  onChange,
+  visible,
+  onToggleVisible,
+  showLabel,
+  hideLabel,
+  placeholder,
+  className = 'input',
+  autoFocus,
+  required,
+  minLength,
+  ariaInvalid,
+  disabled,
+  autoComplete = 'off',
+}) => (
+  <div className="input-with-action">
+    <input
+      id={id}
+      type={visible ? 'text' : 'password'}
+      className={className}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      autoFocus={autoFocus}
+      required={required}
+      minLength={minLength}
+      aria-invalid={ariaInvalid}
+      disabled={disabled}
+      autoComplete={autoComplete}
+    />
+    <button
+      type="button"
+      className="input-action-btn"
+      aria-label={visible ? hideLabel : showLabel}
+      aria-pressed={visible}
+      title={visible ? hideLabel : showLabel}
+      disabled={disabled}
+      onClick={onToggleVisible}
+    >
+      {visible ? <EyeOff size={16} /> : <Eye size={16} />}
+    </button>
+  </div>
+);
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  try {
+    ta.select();
+    return typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(ta);
   }
 }
 
@@ -90,22 +181,36 @@ export const VaultGate: React.FC<{
   const [preset, setPreset] = useState<'OfficeWorker' | 'SchoolStudent' | 'CollegeStudent'>('OfficeWorker');
   const [weekStart, setWeekStart] = useState<'monday' | 'sunday' | 'saturday'>('monday');
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
+  const [showRecoveryKey, setShowRecoveryKey] = useState(false);
   const [oneTimeKey, setOneTimeKey] = useState<string | null>(null);
   const [keyConfirmed, setKeyConfirmed] = useState(false);
+  const [keyCopied, setKeyCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Restore into new profile state (native file pickers only — zero raw JSON textareas)
   const [backupPass, setBackupPass] = useState('');
+  const [showBackupPass, setShowBackupPass] = useState(false);
   const [selectedBackupName, setSelectedBackupName] = useState<string | null>(null);
   const [backupFileToken, setBackupFileToken] = useState<string | null>(null);
   const [selectedZipName, setSelectedZipName] = useState<string | null>(null);
   const [zipFileToken, setZipFileToken] = useState<string | null>(null);
   const [preview, setPreview] = useState<(MigrationPreview & { storage_status?: StorageLinkStatus }) | null>(null);
 
-  // Delete profile modal state
+  // Delete profile modal state (requires profile passphrase OR recovery key)
   const [deleteTarget, setDeleteTarget] = useState<ProfileStatusView | null>(null);
+  const [deleteAuthMode, setDeleteAuthMode] = useState<'passphrase' | 'recovery_key'>('passphrase');
+  const [deleteSecret, setDeleteSecret] = useState('');
+  const [showDeleteSecret, setShowDeleteSecret] = useState(false);
   const [deleteConfirmed, setDeleteConfirmed] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (profiles.length === 0 && mode === 'profiles') {
@@ -136,6 +241,27 @@ export const VaultGate: React.FC<{
     setRecoveryKeyInput('');
     setShowPass(false);
     setShowConfirmPass(false);
+    setShowRecoveryKey(false);
+    setShowBackupPass(false);
+  };
+
+  const closeDeleteModal = () => {
+    setDeleteTarget(null);
+    setDeleteAuthMode('passphrase');
+    setDeleteSecret('');
+    setShowDeleteSecret(false);
+    setDeleteConfirmed(false);
+    setDeleteError(null);
+  };
+
+  const handleCopyRecoveryKey = async () => {
+    if (!oneTimeKey) return;
+    await copyTextToClipboard(oneTimeKey);
+    setKeyCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setKeyCopied(false);
+    }, 2000);
   };
 
   const handleDismissNotices = async () => {
@@ -171,6 +297,7 @@ export const VaultGate: React.FC<{
         starter_preset: preset,
       });
       clearPassFields();
+      setKeyCopied(false);
       setOneTimeKey(res.recovery_key_once);
     } catch (err: unknown) {
       onError((err as { message?: string })?.message ?? 'Could not create workspace.');
@@ -216,6 +343,7 @@ export const VaultGate: React.FC<{
         new_passphrase: passphrase,
       });
       clearPassFields();
+      setKeyCopied(false);
       setOneTimeKey(res.new_recovery_key_once);
     } catch (err: unknown) {
       onError((err as { message?: string })?.message ?? 'Recovery failed.');
@@ -302,6 +430,7 @@ export const VaultGate: React.FC<{
       }
       clearPassFields();
       setBackupPass('');
+      setKeyCopied(false);
       setOneTimeKey(res.data.recovery_key_once);
     } catch (err: unknown) {
       onError((err as { message?: string })?.message ?? 'Could not restore backup into a new profile.');
@@ -311,21 +440,26 @@ export const VaultGate: React.FC<{
   };
 
   const handleConfirmDeleteProfile = async () => {
-    if (!deleteTarget || !deleteConfirmed) return;
+    if (!deleteTarget || !deleteConfirmed || !deleteSecret.trim()) return;
     setBusy(true);
+    setDeleteError(null);
     try {
       await ipcInvoke('vault.delete_profile', {
         workspace_id: deleteTarget.workspace_id,
         confirm_delete: true,
+        ...(deleteAuthMode === 'passphrase'
+          ? { passphrase: deleteSecret }
+          : { recovery_key: deleteSecret }),
       });
       if (selectedProfileId === deleteTarget.workspace_id) {
         setSelectedProfileId(null);
       }
-      setDeleteTarget(null);
-      setDeleteConfirmed(false);
+      closeDeleteModal();
       onUnlocked();
     } catch (err: unknown) {
-      onError((err as { message?: string })?.message ?? 'Could not delete account.');
+      const msg = (err as { message?: string })?.message ?? 'Could not verify credentials or delete account.';
+      setDeleteError(msg);
+      onError(msg);
     } finally {
       setBusy(false);
     }
@@ -344,16 +478,46 @@ export const VaultGate: React.FC<{
             <span>This Base32 recovery key is shown only once. Store it safely offline.</span>
           </div>
           <div
-            className="card mono"
+            className="card"
             style={{
-              textAlign: 'center',
-              fontSize: 16,
-              letterSpacing: '0.06em',
               background: 'var(--bg-surface-alt)',
-              userSelect: 'all',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '12px 14px',
             }}
           >
-            {oneTimeKey}
+            <div
+              className="mono"
+              style={{
+                flex: 1,
+                textAlign: 'center',
+                fontSize: 15.5,
+                letterSpacing: '0.06em',
+                userSelect: 'all',
+                wordBreak: 'break-word',
+              }}
+            >
+              {oneTimeKey}
+            </div>
+            <button
+              type="button"
+              className={`btn btn-sm ${keyCopied ? 'btn-primary' : ''}`}
+              onClick={handleCopyRecoveryKey}
+              aria-label={keyCopied ? 'Recovery key copied' : 'Copy recovery key'}
+            >
+              {keyCopied ? (
+                <>
+                  <Check size={14} /> Copied!
+                </>
+              ) : (
+                <>
+                  <Copy size={14} /> Copy
+                </>
+              )}
+            </button>
           </div>
           <label className="flex-row mt-4" style={{ cursor: 'pointer' }}>
             <input
@@ -505,7 +669,11 @@ export const VaultGate: React.FC<{
                         title="Delete Account"
                         onClick={() => {
                           setDeleteTarget(p);
+                          setDeleteAuthMode('passphrase');
+                          setDeleteSecret('');
+                          setShowDeleteSecret(false);
                           setDeleteConfirmed(false);
+                          setDeleteError(null);
                         }}
                       >
                         <Trash2 size={14} color="var(--danger)" />
@@ -546,26 +714,18 @@ export const VaultGate: React.FC<{
             </p>
             <div className="field">
               <label className="field-label" htmlFor="unlock-passphrase">Master Passphrase</label>
-              <div className="input-with-action">
-                <input
-                  id="unlock-passphrase"
-                  autoFocus
-                  type={showPass ? 'text' : 'password'}
-                  className="input"
-                  value={passphrase}
-                  onChange={(e) => setPassphrase(e.target.value)}
-                  placeholder="Enter your workspace passphrase…"
-                  required
-                />
-                <button
-                  type="button"
-                  className="input-action-btn"
-                  aria-label={showPass ? 'Hide passphrase' : 'Show passphrase'}
-                  onClick={() => setShowPass((v) => !v)}
-                >
-                  {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
+              <SecretInput
+                id="unlock-passphrase"
+                autoFocus
+                value={passphrase}
+                onChange={setPassphrase}
+                visible={showPass}
+                onToggleVisible={() => setShowPass((v) => !v)}
+                showLabel="Show passphrase"
+                hideLabel="Hide passphrase"
+                placeholder="Enter your workspace passphrase…"
+                required
+              />
             </div>
             <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={busy}>
               <Lock size={16} /> Sign In to Workspace
@@ -601,60 +761,48 @@ export const VaultGate: React.FC<{
             </div>
             <div className="field">
               <label className="field-label" htmlFor="recovery-key-input">Base32 Recovery Key</label>
-              <input
+              <SecretInput
                 id="recovery-key-input"
                 className="input mono"
                 value={recoveryKeyInput}
-                onChange={(e) => setRecoveryKeyInput(e.target.value)}
+                onChange={setRecoveryKeyInput}
+                visible={showRecoveryKey}
+                onToggleVisible={() => setShowRecoveryKey((v) => !v)}
+                showLabel="Show recovery key"
+                hideLabel="Hide recovery key"
                 placeholder="XXXX-XXXX-XXXX-XXXX-…"
                 required
               />
             </div>
             <div className="field">
               <label className="field-label" htmlFor="recover-new-pass">New Master Passphrase (≥ 12 chars)</label>
-              <div className="input-with-action">
-                <input
-                  id="recover-new-pass"
-                  type={showPass ? 'text' : 'password'}
-                  className="input"
-                  value={passphrase}
-                  onChange={(e) => setPassphrase(e.target.value)}
-                  placeholder="Choose a new passphrase…"
-                  minLength={12}
-                  required
-                />
-                <button
-                  type="button"
-                  className="input-action-btn"
-                  aria-label="Toggle passphrase visibility"
-                  onClick={() => setShowPass((v) => !v)}
-                >
-                  {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
+              <SecretInput
+                id="recover-new-pass"
+                value={passphrase}
+                onChange={setPassphrase}
+                visible={showPass}
+                onToggleVisible={() => setShowPass((v) => !v)}
+                showLabel="Show new passphrase"
+                hideLabel="Hide new passphrase"
+                placeholder="Choose a new passphrase…"
+                minLength={12}
+                required
+              />
             </div>
             <div className="field">
               <label className="field-label" htmlFor="recover-confirm-pass">Confirm New Passphrase</label>
-              <div className="input-with-action">
-                <input
-                  id="recover-confirm-pass"
-                  type={showConfirmPass ? 'text' : 'password'}
-                  className="input"
-                  value={confirmPassphrase}
-                  onChange={(e) => setConfirmPassphrase(e.target.value)}
-                  placeholder="Re-enter your new passphrase…"
-                  minLength={12}
-                  required
-                />
-                <button
-                  type="button"
-                  className="input-action-btn"
-                  aria-label="Toggle confirm passphrase visibility"
-                  onClick={() => setShowConfirmPass((v) => !v)}
-                >
-                  {showConfirmPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
+              <SecretInput
+                id="recover-confirm-pass"
+                value={confirmPassphrase}
+                onChange={setConfirmPassphrase}
+                visible={showConfirmPass}
+                onToggleVisible={() => setShowConfirmPass((v) => !v)}
+                showLabel="Show confirm passphrase"
+                hideLabel="Hide confirm passphrase"
+                placeholder="Re-enter your new passphrase…"
+                minLength={12}
+                required
+              />
               {passMismatch && (
                 <span className="small" role="alert" style={{ color: 'var(--danger)', fontWeight: 600 }}>
                   Passphrases do not match.
@@ -698,26 +846,18 @@ export const VaultGate: React.FC<{
             </div>
             <div className="field">
               <label className="field-label" htmlFor="create-passphrase">Master Passphrase (≥ 12 characters)</label>
-              <div className="input-with-action">
-                <input
-                  id="create-passphrase"
-                  type={showPass ? 'text' : 'password'}
-                  className="input"
-                  value={passphrase}
-                  onChange={(e) => setPassphrase(e.target.value)}
-                  placeholder="Choose a strong 12+ character passphrase…"
-                  minLength={12}
-                  required
-                />
-                <button
-                  type="button"
-                  className="input-action-btn"
-                  aria-label={showPass ? 'Hide passphrase' : 'Show passphrase'}
-                  onClick={() => setShowPass((v) => !v)}
-                >
-                  {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
+              <SecretInput
+                id="create-passphrase"
+                value={passphrase}
+                onChange={setPassphrase}
+                visible={showPass}
+                onToggleVisible={() => setShowPass((v) => !v)}
+                showLabel="Show passphrase"
+                hideLabel="Hide passphrase"
+                placeholder="Choose a strong 12+ character passphrase…"
+                minLength={12}
+                required
+              />
               {passTooShort && (
                 <span className="small" role="alert" style={{ color: 'var(--danger)' }}>
                   Passphrase must be at least 12 characters ({passphrase.length}/12).
@@ -726,27 +866,19 @@ export const VaultGate: React.FC<{
             </div>
             <div className="field">
               <label className="field-label" htmlFor="confirm-passphrase">Confirm Passphrase</label>
-              <div className="input-with-action">
-                <input
-                  id="confirm-passphrase"
-                  type={showConfirmPass ? 'text' : 'password'}
-                  className="input"
-                  value={confirmPassphrase}
-                  onChange={(e) => setConfirmPassphrase(e.target.value)}
-                  placeholder="Re-enter your passphrase to confirm…"
-                  minLength={12}
-                  aria-invalid={passMismatch}
-                  required
-                />
-                <button
-                  type="button"
-                  className="input-action-btn"
-                  aria-label={showConfirmPass ? 'Hide confirm passphrase' : 'Show confirm passphrase'}
-                  onClick={() => setShowConfirmPass((v) => !v)}
-                >
-                  {showConfirmPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
+              <SecretInput
+                id="confirm-passphrase"
+                value={confirmPassphrase}
+                onChange={setConfirmPassphrase}
+                visible={showConfirmPass}
+                onToggleVisible={() => setShowConfirmPass((v) => !v)}
+                showLabel="Show confirm passphrase"
+                hideLabel="Hide confirm passphrase"
+                placeholder="Re-enter your passphrase to confirm…"
+                minLength={12}
+                ariaInvalid={passMismatch}
+                required
+              />
               {passMismatch && (
                 <span className="small" role="alert" style={{ color: 'var(--danger)', fontWeight: 600 }}>
                   Passphrases do not match.
@@ -772,12 +904,15 @@ export const VaultGate: React.FC<{
           <form onSubmit={handleCreateAndRestore}>
             <PairedBackupNotice mode="import" />
             <div className="field">
-              <label className="field-label">Backup Passphrase (optional, if encrypted)</label>
-              <input
-                type="password"
-                className="input"
+              <label className="field-label" htmlFor="restore-backup-pass">Backup Passphrase (optional, if encrypted)</label>
+              <SecretInput
+                id="restore-backup-pass"
                 value={backupPass}
-                onChange={(e) => setBackupPass(e.target.value)}
+                onChange={setBackupPass}
+                visible={showBackupPass}
+                onToggleVisible={() => setShowBackupPass((v) => !v)}
+                showLabel="Show backup passphrase"
+                hideLabel="Hide backup passphrase"
                 placeholder="Leave blank for plaintext JSON backups…"
               />
             </div>
@@ -816,26 +951,30 @@ export const VaultGate: React.FC<{
             <div className="grid-2">
               <div className="field">
                 <label className="field-label" htmlFor="restore-passphrase">New Master Passphrase</label>
-                <input
+                <SecretInput
                   id="restore-passphrase"
-                  type="password"
-                  className="input"
                   minLength={12}
                   value={passphrase}
-                  onChange={(e) => setPassphrase(e.target.value)}
+                  onChange={setPassphrase}
+                  visible={showPass}
+                  onToggleVisible={() => setShowPass((v) => !v)}
+                  showLabel="Show passphrase"
+                  hideLabel="Hide passphrase"
                   placeholder="≥ 12 characters…"
                   required
                 />
               </div>
               <div className="field">
                 <label className="field-label" htmlFor="restore-confirm-passphrase">Confirm Passphrase</label>
-                <input
+                <SecretInput
                   id="restore-confirm-passphrase"
-                  type="password"
-                  className="input"
                   minLength={12}
                   value={confirmPassphrase}
-                  onChange={(e) => setConfirmPassphrase(e.target.value)}
+                  onChange={setConfirmPassphrase}
+                  visible={showConfirmPass}
+                  onToggleVisible={() => setShowConfirmPass((v) => !v)}
+                  showLabel="Show confirm passphrase"
+                  hideLabel="Hide confirm passphrase"
                   placeholder="Re-enter passphrase…"
                   required
                 />
@@ -856,28 +995,18 @@ export const VaultGate: React.FC<{
       {deleteTarget && (
         <ModalDialog
           title={`Delete Account: ${deleteTarget.display_name}`}
-          subtitle="Permanent local data removal — this action cannot be undone."
+          subtitle="Verify ownership with this profile's passphrase or Recovery Key before permanent removal."
           size="sm"
-          onClose={() => {
-            setDeleteTarget(null);
-            setDeleteConfirmed(false);
-          }}
+          onClose={closeDeleteModal}
           footer={
             <>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  setDeleteTarget(null);
-                  setDeleteConfirmed(false);
-                }}
-              >
+              <button type="button" className="btn" onClick={closeDeleteModal}>
                 Cancel
               </button>
               <button
                 type="button"
                 className="btn btn-danger"
-                disabled={!deleteConfirmed || busy}
+                disabled={!deleteConfirmed || !deleteSecret.trim() || busy}
                 onClick={handleConfirmDeleteProfile}
               >
                 <Trash2 size={14} /> Permanently Delete Account
@@ -890,9 +1019,68 @@ export const VaultGate: React.FC<{
             <span className="small">
               This permanently destroys this profile&apos;s encrypted SQLCipher database (<code>workspace.db</code>),
               vault header (<code>vault.json</code>), attached files (<code>storage/</code>), and OS Keychain API keys.
-              Encrypted data cannot be recovered without your passphrase or recovery key (or a separate backup file).
+              This action cannot be undone.
             </span>
           </div>
+
+          <div className="tabs mb-3" style={{ width: '100%' }}>
+            <button
+              type="button"
+              className={`tab ${deleteAuthMode === 'passphrase' ? 'active' : ''}`}
+              onClick={() => {
+                setDeleteAuthMode('passphrase');
+                setDeleteSecret('');
+                setDeleteError(null);
+              }}
+            >
+              <Lock size={13} /> Verify with Passphrase
+            </button>
+            <button
+              type="button"
+              className={`tab ${deleteAuthMode === 'recovery_key' ? 'active' : ''}`}
+              onClick={() => {
+                setDeleteAuthMode('recovery_key');
+                setDeleteSecret('');
+                setDeleteError(null);
+              }}
+            >
+              <KeyRound size={13} /> Verify with Recovery Key
+            </button>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="delete-profile-secret">
+              {deleteAuthMode === 'passphrase'
+                ? `Master Passphrase for ${deleteTarget.display_name}`
+                : `Base32 Recovery Key for ${deleteTarget.display_name}`}
+            </label>
+            <SecretInput
+              id="delete-profile-secret"
+              className={deleteAuthMode === 'recovery_key' ? 'input mono' : 'input'}
+              value={deleteSecret}
+              onChange={(val) => {
+                setDeleteSecret(val);
+                if (deleteError) setDeleteError(null);
+              }}
+              visible={showDeleteSecret}
+              onToggleVisible={() => setShowDeleteSecret((v) => !v)}
+              showLabel="Show delete verification secret"
+              hideLabel="Hide delete verification secret"
+              placeholder={
+                deleteAuthMode === 'passphrase'
+                  ? 'Enter this profile’s passphrase…'
+                  : 'XXXX-XXXX-XXXX-XXXX-…'
+              }
+              required
+            />
+          </div>
+
+          {deleteError && (
+            <div className="banner banner-danger mb-3" role="alert">
+              <span className="small">{deleteError}</span>
+            </div>
+          )}
+
           <label className="flex-row small" style={{ cursor: 'pointer' }}>
             <input
               type="checkbox"

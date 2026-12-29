@@ -7,7 +7,7 @@ All operations traverse `window.dailyCheckHub.invoke(op, payload)` -> Electron M
 - `vault.create` — create isolated per-user SQLCipher workspace under `workspaces/<workspace_id>/` + `vault.json` + register in `workspaces/registry.json` (`0600`) + return one-time Base32 Recovery Key
 - `vault.unlock` — derive KDF + unwrap target profile's `vault.json` (`workspace_id` optional; defaults to most recent) with per-profile throttled backoff, update `last_unlocked_ms`, and issue RAM session token
 - `vault.recover` — unwrap target profile via Base32 Recovery Key, rotate passphrase/recovery key (`key_epoch + 1`), update `last_unlocked_ms`
-- `vault.delete_profile` — permanently delete a profile's `workspaces/<workspace_id>/` folder, purge `byok:<workspace_id>:*` OS Keychain entries, and remove from `registry.json` (requires `confirm_delete: true`; locks immediately if deleting active profile)
+- `vault.delete_profile` — permanently delete a profile's `workspaces/<workspace_id>/` folder, purge `byok:<workspace_id>:*` OS Keychain entries, and remove from `registry.json` (requires `confirm_delete: true` AND cryptographic verification via that profile's `passphrase` or `recovery_key`, throttled against brute force; locks immediately if deleting active profile)
 - `vault.dismiss_notices` — clear acknowledged one-time expired-profile removal notices from `workspaces/registry.json`
 - `vault.create_and_restore` — pre-validate and restore a paired Database `.json` + optional Evidence Storage `.zip` into a brand-new isolated profile under Write-Freeze
 - `vault.inspect_backup` — inspect & `Setter/` migrate-preview a portable JSON backup (or encrypted envelope metadata)

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -128,6 +128,7 @@ export const App: React.FC = () => {
 
   const [tourActive, setTourActive] = useState(false);
   const [tourStep, setTourStep] = useState(0);
+  const autoTourCheckedWsRef = useRef<string | null>(null);
 
   const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [backupReason, setBackupReason] = useState('Manual encrypted backup');
@@ -165,7 +166,7 @@ export const App: React.FC = () => {
 
   const refreshWorkspace = useCallback(async () => {
     try {
-      const [ov, tk, sk, ln, rm, opts, st, storage] = await Promise.all([
+      const [ov, tk, sk, ln, rm, opts, st, storage, guide] = await Promise.all([
         ipcInvoke<OverviewView>('overview.get'),
         ipcInvoke<TaskRecord[]>('tasks.list', { include_archived: true }),
         ipcInvoke<SkillRecord[]>('skills.list', { include_archived: true }),
@@ -174,6 +175,7 @@ export const App: React.FC = () => {
         ipcInvoke<DropdownOption[]>('dropdowns.list'),
         ipcInvoke<{ preferences: Record<string, unknown> }>('settings.get'),
         ipcInvoke<StorageLinkStatus>('storage.status').catch(() => null),
+        ipcInvoke<{ completed?: boolean; skipped?: boolean }>('guide.status').catch(() => ({} as { completed?: boolean; skipped?: boolean })),
       ]);
       setOverview(ov);
       setTasks(tk);
@@ -187,10 +189,30 @@ export const App: React.FC = () => {
       const d = st.preferences?.density;
       if (d === 'compact' || d === 'normal') setDensity(d);
       if (typeof st.preferences?.week_start === 'string') setWeekStartPref(st.preferences.week_start);
+
+      const wsKey = vaultStatus?.active_workspace_id ?? vaultStatus?.workspace?.workspace_id ?? '__default__';
+      if (autoTourCheckedWsRef.current !== wsKey) {
+        autoTourCheckedWsRef.current = wsKey;
+        const completedTour =
+          st.preferences?.has_completed_tour === true ||
+          guide?.completed === true ||
+          guide?.skipped === true;
+        const isEmptyWorkspace =
+          tk.length === 0 &&
+          sk.length === 0 &&
+          ln.length === 0 &&
+          rm.length === 0 &&
+          (ov?.diary_streak_days ?? 0) === 0;
+        if (!completedTour && (st.preferences?.has_completed_tour === false || isEmptyWorkspace) && isEmptyWorkspace) {
+          setTourStep(0);
+          setRoute(TOUR_STEPS[0].route);
+          setTourActive(true);
+        }
+      }
     } catch (err: unknown) {
       showError((err as { message?: string })?.message ?? 'Failed to refresh workspace data.');
     }
-  }, [showError]);
+  }, [showError, vaultStatus?.active_workspace_id, vaultStatus?.workspace?.workspace_id]);
 
   useEffect(() => {
     refreshVaultStatus();
@@ -199,6 +221,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (vaultStatus?.unlocked) {
       refreshWorkspace();
+    } else {
+      autoTourCheckedWsRef.current = null;
+      setTourActive(false);
     }
   }, [vaultStatus?.unlocked, refreshWorkspace]);
 
@@ -476,7 +501,7 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {route === 'overview' && <OverviewScreen data={overview} onNavigate={navigate} />}
+          {route === 'overview' && <OverviewScreen data={overview} options={options} onNavigate={navigate} />}
           {route === 'tasks' && (
             <TaskManagerScreen
               tasks={tasks}

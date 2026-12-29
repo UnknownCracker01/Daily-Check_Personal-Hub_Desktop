@@ -52,6 +52,10 @@ pub enum ErrorCode {
     KeyringUnavailable,
     KeyringTimeout,
     AiKeyMissing,
+    AiInvalidKey,
+    AiQuotaExceeded,
+    AiModelNotFound,
+    AiNetworkUnavailable,
     AiProviderError,
     AiHostBlocked,
     PromptInjectionBlocked,
@@ -113,6 +117,10 @@ impl ErrorCode {
             ErrorCode::KeyringUnavailable => "KEYRING_UNAVAILABLE",
             ErrorCode::KeyringTimeout => "KEYRING_TIMEOUT",
             ErrorCode::AiKeyMissing => "AI_KEY_MISSING",
+            ErrorCode::AiInvalidKey => "AI_INVALID_KEY",
+            ErrorCode::AiQuotaExceeded => "AI_QUOTA_EXCEEDED",
+            ErrorCode::AiModelNotFound => "AI_MODEL_NOT_FOUND",
+            ErrorCode::AiNetworkUnavailable => "AI_NETWORK_UNAVAILABLE",
             ErrorCode::AiProviderError => "AI_PROVIDER_ERROR",
             ErrorCode::AiHostBlocked => "AI_HOST_BLOCKED",
             ErrorCode::PromptInjectionBlocked => "PROMPT_INJECTION_BLOCKED",
@@ -170,6 +178,10 @@ impl ErrorCode {
             ErrorCode::KeyringUnavailable => "Your OS keychain is locked or unavailable. Unlock it and try again.",
             ErrorCode::KeyringTimeout => "The OS keychain did not respond in time. Restart your session keyring and retry.",
             ErrorCode::AiKeyMissing => "Add your provider API key in AI Agent settings before making a request.",
+            ErrorCode::AiInvalidKey => "Double-check that your API key is copied completely, active, and has API access enabled. Note: ChatGPT Plus/Pro, Gemini Pro, and Claude Pro subscriptions are separate from developer API billing.",
+            ErrorCode::AiQuotaExceeded => "Your API account has no remaining credits or hit a rate limit. Add prepaid API credits or check usage limits — consumer Plus/Pro/Claude Pro subscriptions do not cover API billing.",
+            ErrorCode::AiModelNotFound => "The selected model was not found or has been retired by the provider. Pick or enter a valid, non-retired model ID in the Keys tab.",
+            ErrorCode::AiNetworkUnavailable => "Check your active internet connection, firewall, or proxy settings and retry. BYOK AI requests require HTTPS access to the provider.",
             ErrorCode::AiProviderError => "Verify your API key, model name, quota, and network connectivity.",
             ErrorCode::AiHostBlocked => "Outbound AI traffic is strictly limited to official Gemini, OpenAI, and Anthropic hosts.",
             ErrorCode::PromptInjectionBlocked => "Suspicious instruction-override text was detected in workspace data and blocked.",
@@ -263,3 +275,84 @@ impl AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+/// Maps provider HTTP error statuses (401/403, 402/429, 404, etc.) into clear plain-English guidance.
+pub fn map_ai_http_error(
+    provider_label: &str,
+    model: &str,
+    status: u16,
+    raw_detail: Option<&str>,
+) -> AppError {
+    let scrubbed = raw_detail
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(diagnostics::redact_diagnostic_text);
+
+    match status {
+        401 | 403 => AppError::new(
+            ErrorCode::AiInvalidKey,
+            format!(
+                "{provider_label} rejected your API key (HTTP {status}). Please verify the key is valid and has API access."
+            ),
+        )
+        .with_remediation(
+            "Check for typos or revoked keys in your provider console. Reminder: ChatGPT Plus/Pro, Gemini Pro, and Claude Pro subscriptions are separate from API keys — developer API billing must be enabled separately.",
+        )
+        .with_internal(scrubbed.unwrap_or_default()),
+
+        429 | 402 => AppError::new(
+            ErrorCode::AiQuotaExceeded,
+            format!(
+                "{provider_label} reports no remaining API credits, quota exceeded, or rate limit reached (HTTP {status})."
+            ),
+        )
+        .with_remediation(
+            "Check your prepaid API balance and rate limits in your provider billing dashboard. Consumer subscriptions (ChatGPT Plus/Pro, Gemini Pro, Claude Pro) do not include API credits.",
+        )
+        .with_internal(scrubbed.unwrap_or_default()),
+
+        404 => AppError::new(
+            ErrorCode::AiModelNotFound,
+            format!(
+                "{provider_label} could not find model '{model}' (HTTP 404). It may be retired, misspelled, or unavailable for your key."
+            ),
+        )
+        .with_remediation(
+            "Open the Keys tab and select or enter an active, non-retired model ID from your provider's current model list (or update Settings/ai_providers.json).",
+        )
+        .with_internal(scrubbed.unwrap_or_default()),
+
+        _ => {
+            let suffix = scrubbed
+                .as_deref()
+                .map(|d| format!(": {d}"))
+                .unwrap_or_else(|| ".".to_string());
+            AppError::new(
+                ErrorCode::AiProviderError,
+                format!("{provider_label} returned HTTP {status}{suffix}"),
+            )
+        }
+    }
+}
+
+/// Maps offline, DNS, TLS, or timeout failures into clear plain-English guidance.
+pub fn map_ai_network_error(
+    provider_label: &str,
+    is_timeout: bool,
+    internal_detail: impl Into<String>,
+) -> AppError {
+    let msg = if is_timeout {
+        format!(
+            "Connection to {provider_label} timed out. Please check your internet connection and try again."
+        )
+    } else {
+        format!(
+            "Unable to reach {provider_label} over HTTPS. You appear to be offline or the network blocked the request."
+        )
+    };
+    AppError::new(ErrorCode::AiNetworkUnavailable, msg)
+        .with_remediation(
+            "BYOK AI requests require an active internet connection and HTTPS access to the official provider endpoint. All other Daily Check features continue working 100% offline.",
+        )
+        .with_internal(internal_detail)
+}

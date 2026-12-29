@@ -645,3 +645,48 @@ async fn visual_roadmap_builder_crud_coordinates_export_and_cycle_rejection() {
     let list = call_ok(&ctrl, &tok, "roadmaps.list", json!({})).await;
     assert_eq!(list.as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn guide_update_syncs_has_completed_tour_and_priority_dropdown_syncs_cross_table() {
+    let (_dir, ctrl, tok) = setup_unlocked_controller().await;
+
+    // Brand-new workspace starts with has_completed_tour == false
+    let st0 = call_ok(&ctrl, &tok, "settings.get", json!({})).await;
+    assert_eq!(st0["preferences"]["has_completed_tour"].as_bool(), Some(false));
+
+    // Completing or skipping tour persists has_completed_tour = true in settings
+    call_ok(&ctrl, &tok, "guide.update", json!({ "completed": true, "skipped": false, "current_step": 6 })).await;
+    let st1 = call_ok(&ctrl, &tok, "settings.get", json!({})).await;
+    assert_eq!(st1["preferences"]["has_completed_tour"].as_bool(), Some(true));
+
+    // Custom priority used in BOTH a task and a skill counts usage across both tables and reassigns cleanly
+    let custom_prio = call_ok(
+        &ctrl,
+        &tok,
+        "dropdowns.add",
+        json!({ "category": "priority", "value": "UrgentP0", "label": "Urgent P0", "color_token": "danger" }),
+    )
+    .await;
+    let prio_id = custom_prio["id"].as_str().unwrap();
+
+    call_ok(&ctrl, &tok, "tasks.create", json!({ "task_name": "Hotfix", "priority": "UrgentP0" })).await;
+    call_ok(&ctrl, &tok, "skills.create", json!({ "skill_name": "Incident Response", "priority": "UrgentP0" })).await;
+
+    let opts = call_ok(&ctrl, &tok, "dropdowns.list", json!({ "category": "priority" })).await;
+    let p_row = opts.as_array().unwrap().iter().find(|o| o["id"] == prio_id).unwrap();
+    assert_eq!(p_row["usage_count"].as_i64(), Some(2));
+
+    let del = call_ok(
+        &ctrl,
+        &tok,
+        "dropdowns.delete",
+        json!({ "id": prio_id, "reassign_to": "High" }),
+    )
+    .await;
+    assert_eq!(del["reassigned_records"].as_i64(), Some(2));
+
+    let tasks = call_ok(&ctrl, &tok, "tasks.list", json!({})).await;
+    let skills = call_ok(&ctrl, &tok, "skills.list", json!({})).await;
+    assert_eq!(tasks[0]["priority"].as_str(), Some("High"));
+    assert_eq!(skills[0]["priority"].as_str(), Some("High"));
+}

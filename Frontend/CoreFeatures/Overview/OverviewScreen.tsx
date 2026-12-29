@@ -18,14 +18,15 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import type { OverviewView, RouteId } from '../../src/types';
-import { formatMinutes } from '../../src/types';
+import type { DropdownOption, OverviewView, RouteId } from '../../src/types';
+import { formatMinutes, resolveOptionLabel } from '../../src/types';
 import { OfflineImageSlot, ProgressBar } from '../SharedUI/Primitives';
 
 export const OverviewScreen: React.FC<{
   data: OverviewView | null;
+  options?: DropdownOption[];
   onNavigate: (route: RouteId, filterHint?: string) => void;
-}> = ({ data, onNavigate }) => {
+}> = ({ data, options = [], onNavigate }) => {
   if (!data) {
     return <div className="card muted">Loading your workspace overview…</div>;
   }
@@ -114,11 +115,11 @@ export const OverviewScreen: React.FC<{
                 >
                   <div>
                     <strong>{t.task_name}</strong>
-                    <div className="small muted">{t.area} · {t.due_date ?? 'Unscheduled'}</div>
+                    <div className="small muted">{resolveOptionLabel(options, 'area', t.area)} · {t.due_date ?? 'Unscheduled'}</div>
                   </div>
                   <div className="flex-row">
                     <span className={`badge ${t.priority === 'Critical' ? 'badge-danger' : t.priority === 'High' ? 'badge-warning' : 'badge-accent'}`}>
-                      {t.priority}
+                      {resolveOptionLabel(options, 'priority', t.priority)}
                     </span>
                     <span className="badge tabular">{t.progress_pct}%</span>
                   </div>
@@ -205,7 +206,7 @@ export const OverviewScreen: React.FC<{
               <div key={ev.id} className="flex-between small" style={{ padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
                 <div>
                   <strong>{ev.title}</strong>
-                  <div className="muted">{ev.start_time || 'All day'} · {ev.category}</div>
+                  <div className="muted">{ev.start_time || 'All day'} · {resolveOptionLabel(options, 'event_category', ev.category)}</div>
                 </div>
                 <span className="badge tabular">{ev.event_date}</span>
               </div>

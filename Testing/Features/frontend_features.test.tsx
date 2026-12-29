@@ -1,17 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
 import { THEMES } from '../../Frontend/src/types';
 import { OverviewScreen } from '../../Frontend/CoreFeatures/Overview/OverviewScreen';
 import { TaskManagerScreen } from '../../Frontend/CoreFeatures/TaskManager/TaskManagerScreen';
 import { GuideView, TOUR_STEPS } from '../../Frontend/CoreFeatures/Guide/GuideView';
-import { DropdownEditorDrawer } from '../../Frontend/CoreFeatures/Dropdowns/DropdownEditorDrawer';
+import { DropdownEditorDrawer, DropdownsScreen } from '../../Frontend/CoreFeatures/Dropdowns/DropdownEditorDrawer';
 import { VaultGate } from '../../Frontend/CoreFeatures/SharedUI/VaultGate';
 import { RubricScreen } from '../../Frontend/CoreFeatures/Rubric/RubricScreen';
 import { RoadmapScreen } from '../../Frontend/CoreFeatures/Roadmap/RoadmapScreen';
 import { SettingsScreen } from '../../Frontend/CoreFeatures/Settings/SettingsScreen';
 import { PluginsScreen } from '../../Frontend/CoreFeatures/Plugins/PluginsScreen';
+import { AIAgentScreen } from '../../Frontend/CoreFeatures/AIAgent/AIAgentScreen';
+import { SkillsScreen } from '../../Frontend/CoreFeatures/Skills/SkillsScreen';
 import { setTestIpcBridge } from '../../Frontend/src/ipc/client';
 
 globalThis.ResizeObserver = class {
@@ -435,12 +437,18 @@ describe('Frontend Features & 5-Theme Fluent 2 Engine', () => {
     expect(screen.getByText('Office Worker')).toBeInTheDocument();
     expect(screen.getByText(/Auto-deletes in 10 days/i)).toBeInTheDocument();
 
-    // Open manual Delete Account modal -> permanently delete button stays disabled until confirmed
+    // Open manual Delete Account modal -> permanently delete button stays disabled until BOTH passphrase AND checkbox are provided
     fireEvent.click(screen.getByLabelText('Delete account Office Profile'));
     const confirmDeleteBtn = screen.getByRole('button', { name: /Permanently Delete Account/i });
     expect(confirmDeleteBtn).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox'));
+    expect(confirmDeleteBtn).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Master Passphrase for Office Profile/i), {
+      target: { value: 'office-pass-12345' },
+    });
     expect(confirmDeleteBtn).not.toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Show delete verification secret'));
+    expect((screen.getByLabelText(/Master Passphrase for Office Profile/i) as HTMLInputElement).type).toBe('text');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
     // Clicking Sign In opens passphrase prompt scoped to that profile's workspace_id
@@ -458,5 +466,230 @@ describe('Frontend Features & 5-Theme Fluent 2 Engine', () => {
         passphrase: 'college-passphrase-123',
       },
     });
+  });
+
+  it('keeps continuous focus on modal inputs across sequential keystrokes (TaskManager & Skills)', () => {
+    render(
+      <TaskManagerScreen
+        tasks={[]}
+        skills={[]}
+        options={[]}
+        writeFrozen={false}
+        onRefresh={() => {}}
+        onManageDropdown={() => {}}
+        onError={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Add Task/i }));
+    const nameInput = screen.getByPlaceholderText(/Implement SQLCipher/i) as HTMLInputElement;
+    nameInput.focus();
+    expect(document.activeElement).toBe(nameInput);
+    for (const nextVal of ['H', 'He', 'Hel', 'Hell', 'Hello']) {
+      fireEvent.change(nameInput, { target: { value: nextVal } });
+      expect(document.activeElement).toBe(nameInput);
+    }
+    expect(nameInput.value).toBe('Hello');
+
+    const { unmount } = render(
+      <SkillsScreen
+        skills={[]}
+        options={[]}
+        writeFrozen={false}
+        onRefresh={() => {}}
+        onManageDropdown={() => {}}
+        onOpenRubric={() => {}}
+        onError={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Add Skill/i }));
+    const skillInput = screen.getByPlaceholderText(/Rust Systems Programming/i) as HTMLInputElement;
+    skillInput.focus();
+    fireEvent.change(skillInput, { target: { value: 'R' } });
+    expect(document.activeElement).toBe(skillInput);
+    fireEvent.change(skillInput, { target: { value: 'Ru' } });
+    expect(document.activeElement).toBe(skillInput);
+    unmount();
+  });
+
+  it('shows Copy button with Copied! feedback beside Recovery Key and disables Add Plugin button', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    setTestIpcBridge({
+      invoke: async (op) => {
+        if (op === 'vault.create') {
+          return { id: '1', ok: true, data: { recovery_key_once: 'ABCD-EFGH-IJKL-MNOP' } };
+        }
+        if (op === 'plugins.list') return { id: '2', ok: true, data: [] };
+        return { id: '3', ok: true, data: {} };
+      },
+    });
+
+    render(
+      <VaultGate
+        status={{ initialized: false, unlocked: false, schema_version: 3, write_freeze: { active: false } }}
+        onUnlocked={() => {}}
+        onError={() => {}}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText(/Alex Morgan/i), { target: { value: 'Alex' } });
+    fireEvent.change(screen.getByLabelText('Master Passphrase (≥ 12 characters)'), { target: { value: 'my-strong-passphrase-1' } });
+    fireEvent.change(screen.getByLabelText('Confirm Passphrase'), { target: { value: 'my-strong-passphrase-1' } });
+    fireEvent.click(screen.getByRole('button', { name: /Create Encrypted Workspace/i }));
+
+    expect(await screen.findByText('ABCD-EFGH-IJKL-MNOP')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Copy recovery key/i }));
+    expect(writeText).toHaveBeenCalledWith('ABCD-EFGH-IJKL-MNOP');
+    expect(await screen.findByText('Copied!')).toBeInTheDocument();
+
+    render(<PluginsScreen writeFrozen={false} onError={() => {}} onNotify={() => {}} />);
+    const addPluginBtn = screen.getByRole('button', { name: /Add Plugin/i });
+    expect(addPluginBtn).toBeDisabled();
+    expect(screen.getByText(/Plugin installation is paused until v1 plugins are published\./i)).toBeInTheDocument();
+  });
+
+  it('groups Dropdown Manager by Page Name with Synced with badges and shows AI Keys Pre-Flight banner', async () => {
+    setTestIpcBridge({
+      invoke: async (op) => {
+        if (op === 'ai.status') {
+          return {
+            id: '1',
+            ok: true,
+            data: {
+              providers: [
+                { provider: 'gemini', configured: false, masked_id: null },
+                { provider: 'openai', configured: false, masked_id: null },
+                { provider: 'anthropic', configured: false, masked_id: null },
+              ],
+              catalog: {
+                gemini: {
+                  display_name: 'Google Gemini',
+                  default_model: 'models/gemini-3.8-flash',
+                  selected_model: 'models/gemini-3.8-flash',
+                  models: ['models/gemini-3.8-flash', 'models/gemini-2.5-flash'],
+                },
+                openai: {
+                  display_name: 'OpenAI',
+                  default_model: 'gpt-4.1-mini',
+                  selected_model: 'gpt-4.1-mini',
+                  models: ['gpt-4.1-mini'],
+                },
+                anthropic: {
+                  display_name: 'Anthropic',
+                  default_model: 'claude-sonnet-4-6',
+                  selected_model: 'claude-sonnet-4-6',
+                  models: ['claude-sonnet-4-6'],
+                },
+              },
+            },
+          };
+        }
+        if (op === 'ai.proposals.list') return { id: '2', ok: true, data: [] };
+        if (op === 'ai.usage.summary') {
+          return { id: '3', ok: true, data: { total_requests: 0, total_input_tokens: 0, total_output_tokens: 0, total_estimated_cost_micro_usd: 0, by_provider: [], recent_entries: [] } };
+        }
+        return { id: '4', ok: true, data: {} };
+      },
+    });
+
+    render(
+      <DropdownsScreen
+        options={[
+          { id: 'o1', category: 'priority', value: 'High', label: 'High', color_token: 'warning', sort_order: 1, is_active: true, is_preset: true, usage_count: 4 },
+        ]}
+        writeFrozen={false}
+        onChanged={() => {}}
+        onError={() => {}}
+      />,
+    );
+    const nav = within(screen.getByLabelText('Dropdowns grouped by page'));
+    expect(nav.getByText('Task Manager')).toBeInTheDocument();
+    expect(nav.getByText('Skills')).toBeInTheDocument();
+    expect(nav.getByText('Learning History')).toBeInTheDocument();
+    expect(nav.getByText('Diary')).toBeInTheDocument();
+    expect(nav.getByText('Planners')).toBeInTheDocument();
+    fireEvent.click(nav.getAllByRole('button', { name: /Priority/i })[0]);
+    expect(screen.getByText(/Synced with: Skills, Overview, Analytics & Reviews/i)).toBeInTheDocument();
+
+    render(
+      <AIAgentScreen
+        writeFrozen={false}
+        onWorkspaceMutated={() => {}}
+        onError={() => {}}
+        onNotify={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Keys$/i }));
+    expect(await screen.findByText(/ChatGPT Plus\/Pro, Gemini Pro, and Claude Pro subscriptions are separate from API billing/i)).toBeInTheDocument();
+    expect((await screen.findAllByDisplayValue('models/gemini-3.8-flash')).length).toBeGreaterThanOrEqual(1);
+    expect((await screen.findAllByDisplayValue('claude-sonnet-4-6')).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('supports Roadmap segregated side panel, Fullscreen + Esc, pinch zoom, and node hover toolbar', () => {
+    render(
+      <RoadmapScreen
+        roadmaps={[
+          {
+            id: 'rm-rich',
+            title: 'Rich Roadmap',
+            description: 'Demo',
+            status: 'active',
+            nodes: [
+              { id: 'n1', title: 'Core Step', description: '', required: true, completed: false, status: 'not_started', skill_id: null, estimated_minutes: 60, layer: 0, x: 200, y: 80 },
+              { id: 'n2', title: 'Optional Branch', description: '', required: false, completed: false, status: 'in_progress', skill_id: null, estimated_minutes: 90, layer: 1, x: 460, y: 200 },
+              { id: 'n3', title: 'Loose Thought', description: '', required: false, completed: false, status: 'not_started', skill_id: null, estimated_minutes: 30, layer: 0, x: 760, y: 80 },
+            ],
+            edges: [{ from: 'n1', to: 'n2', kind: 'branch' }],
+            side_quests: [{ id: 'sq1', title: 'Watch talk', notes: '', completed: false, skill_id: null }],
+            forked_from_id: null,
+            archived: false,
+            rev: 1,
+            analysis: {
+              is_valid_dag: true,
+              cycle_chain: [],
+              topological_order: ['n1', 'n2', 'n3'],
+              layered_nodes: [['n1', 'n3'], ['n2']],
+              next_unblocked: [],
+              incomplete_ancestor_warnings: [],
+              required_completed: 0,
+              required_total: 1,
+              progress_pct: 0,
+            },
+          },
+        ]}
+        skills={[]}
+        tasks={[]}
+        writeFrozen={false}
+        onRefresh={() => {}}
+        onError={() => {}}
+        onNotify={() => {}}
+      />,
+    );
+
+    // Segregated outline panel groups
+    expect(screen.getByText('Required Path')).toBeInTheDocument();
+    expect(screen.getByText('Optional / Branches')).toBeInTheDocument();
+    expect(screen.getByText('Unconnected')).toBeInTheDocument();
+    expect(screen.getByText('Off-Roadmap Side Quests')).toBeInTheDocument();
+
+    // True Fullscreen toggle + Esc exit
+    fireEvent.click(screen.getByRole('button', { name: /Enter Fullscreen/i }));
+    expect(screen.getByRole('button', { name: /Exit Fullscreen/i })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: /Enter Fullscreen/i })).toBeInTheDocument();
+
+    // Pinch zoom via wheel + ctrlKey
+    const canvas = screen.getByLabelText('Interactive roadmap canvas');
+    fireEvent.wheel(canvas, { ctrlKey: true, deltaY: -100, clientX: 200, clientY: 200 });
+    expect(screen.queryByText('92%')).not.toBeInTheDocument();
+
+    // Hover node reveals floating action bar
+    const nodeCard = screen.getAllByText('Core Step')[0].closest('.roadmap-node-card')!;
+    fireEvent.mouseEnter(nodeCard);
+    expect(screen.getByRole('toolbar', { name: /Actions for Core Step/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cycle Status' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Link Skill/Task' })).toBeInTheDocument();
   });
 });

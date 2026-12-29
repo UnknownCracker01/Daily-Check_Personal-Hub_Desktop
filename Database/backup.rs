@@ -241,6 +241,10 @@ pub fn restore_backup(
     }
 
     // Restore settings safely
+    let explicit_tour_flag = data
+        .get("settings")
+        .and_then(|v| v.as_object())
+        .is_some_and(|s| s.contains_key("has_completed_tour"));
     if let Some(settings) = data.get("settings").and_then(|v| v.as_object()) {
         for (k, v) in settings {
             tx.execute(
@@ -248,6 +252,24 @@ pub fn restore_backup(
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
                 params![k, v.to_string(), now],
+            )
+            .map_err(db_err)?;
+        }
+    }
+    if !explicit_tour_flag {
+        let has_user_data = ["tasks", "skills", "learning_history", "diary_entries"]
+            .iter()
+            .any(|tbl| {
+                data.get(*tbl)
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|arr| !arr.is_empty())
+            });
+        if has_user_data {
+            tx.execute(
+                "INSERT INTO settings (key, value_json, updated_at)
+                 VALUES ('has_completed_tour', 'true', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = 'true', updated_at = excluded.updated_at",
+                params![now],
             )
             .map_err(db_err)?;
         }

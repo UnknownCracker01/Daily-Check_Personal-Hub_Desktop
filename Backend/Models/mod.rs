@@ -1265,32 +1265,32 @@ pub fn list_dropdown_options(conn: &Connection, category: Option<&str>) -> AppRe
     Ok(opts)
 }
 
-fn dropdown_usage_target(category: &str) -> (&'static str, &'static str) {
+fn dropdown_usage_targets(category: &str) -> &'static [(&'static str, &'static str)] {
     match category {
-        "area" => ("tasks", "area"),
-        "task_type" => ("tasks", "task_type"),
-        "priority" => ("tasks", "priority"),
-        "status" => ("tasks", "status"),
-        "energy_level" => ("tasks", "energy_level"),
-        "preferred_time" => ("tasks", "preferred_time"),
-        "skill_category" => ("skills", "category"),
-        "skill_status" => ("skills", "overall_status"),
-        "mood" => ("diary_entries", "mood"),
-        "learning_activity_type" => ("learning_history", "activity_type"),
-        "resource_type" => ("learning_history", "resource_type"),
-        "learning_mode" => ("learning_history", "learning_mode"),
-        "event_category" => ("calendar_events", "category"),
-        _ => ("", ""),
+        "area" => &[("tasks", "area")],
+        "task_type" => &[("tasks", "task_type")],
+        "priority" => &[("tasks", "priority"), ("skills", "priority")],
+        "status" => &[("tasks", "status")],
+        "energy_level" => &[("tasks", "energy_level")],
+        "preferred_time" => &[("tasks", "preferred_time")],
+        "skill_category" => &[("skills", "category")],
+        "skill_status" => &[("skills", "overall_status")],
+        "mood" => &[("diary_entries", "mood")],
+        "learning_activity_type" => &[("learning_history", "activity_type")],
+        "resource_type" => &[("learning_history", "resource_type")],
+        "learning_mode" => &[("learning_history", "learning_mode")],
+        "event_category" => &[("calendar_events", "category")],
+        _ => &[],
     }
 }
 
 pub fn count_dropdown_usage(conn: &Connection, category: &str, value: &str) -> i64 {
-    let (table, col) = dropdown_usage_target(category);
-    if table.is_empty() {
-        return 0;
+    let mut total = 0i64;
+    for &(table, col) in dropdown_usage_targets(category) {
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE {col} = ?1");
+        total += conn.query_row(&sql, params![value], |r| r.get::<_, i64>(0)).unwrap_or(0);
     }
-    let sql = format!("SELECT COUNT(*) FROM {table} WHERE {col} = ?1");
-    conn.query_row(&sql, params![value], |r| r.get(0)).unwrap_or(0)
+    total
 }
 
 pub fn add_dropdown_option(
@@ -1498,10 +1498,9 @@ pub fn delete_custom_dropdown_option(
                 "Selected replacement option does not exist in this category.",
             ));
         }
-        let (table, col) = dropdown_usage_target(&category);
-        if !table.is_empty() {
+        for &(table, col) in dropdown_usage_targets(&category) {
             let sql = format!("UPDATE {table} SET {col} = ?1 WHERE {col} = ?2");
-            reassigned = tx.execute(&sql, params![to_val, value]).map_err(db_err)? as i64;
+            reassigned += tx.execute(&sql, params![to_val, value]).map_err(db_err)? as i64;
         }
     }
 
@@ -1522,13 +1521,11 @@ pub fn merge_dropdown_option(conn: &mut Connection, category: &str, from_value: 
         ));
     }
     let tx = conn.transaction().map_err(db_err)?;
-    let (table, col) = dropdown_usage_target(category);
-    let reassigned = if !table.is_empty() {
+    let mut reassigned = 0i64;
+    for &(table, col) in dropdown_usage_targets(category) {
         let sql = format!("UPDATE {table} SET {col} = ?1 WHERE {col} = ?2");
-        tx.execute(&sql, params![to_value, from_value]).map_err(db_err)? as i64
-    } else {
-        0
-    };
+        reassigned += tx.execute(&sql, params![to_value, from_value]).map_err(db_err)? as i64;
+    }
     tx.execute(
         "UPDATE dropdown_options SET is_active = 0 WHERE category = ?1 AND value = ?2",
         params![category, from_value],

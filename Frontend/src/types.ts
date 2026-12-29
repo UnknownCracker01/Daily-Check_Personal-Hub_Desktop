@@ -489,3 +489,11 @@ export const formatMinutes = (mins: number): string => {
 };
 
 export const todayIso = (): string => new Date().toISOString().slice(0, 10);
+
+export function resolveOptionLabel(
+  options: DropdownOption[],
+  category: string,
+  rawValue: string,
+): string {
+  return options.find((o) => o.category === category && o.value === rawValue)?.label ?? rawValue;
+}

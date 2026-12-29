@@ -979,3 +979,112 @@ async fn inactivity_91_days_auto_deletes_expired_workspace_only_and_80_days_warn
     assert_eq!(act_prof["days_remaining"].as_i64(), Some(85));
     assert_eq!(act_prof["inactivity_warning"].as_bool(), Some(false));
 }
+
+#[tokio::test]
+async fn vault_delete_profile_requires_passphrase_or_recovery_key_and_throttles() {
+    let dir = TempDir::new().unwrap();
+    let keyring = Arc::new(MockKeyringBackend::new());
+    let ctrl = MasterController::new(AppState::with_test_overrides(
+        dir.path().to_path_buf(),
+        KdfParams::test_fast(),
+        keyring,
+    ));
+
+    let created = ctrl
+        .handle_request(IpcRequest {
+            id: "del-c".into(),
+            op: "vault.create".into(),
+            payload: json!({
+                "workspace_name": "Protected",
+                "owner_name": "Owner",
+                "passphrase": "exact-owner-passphrase-123",
+                "starter_preset": "OfficeWorker"
+            }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(created.ok);
+    let data = created.data.unwrap();
+    let ws_id = data["workspace_id"].as_str().unwrap().to_string();
+    let recovery_key = data["recovery_key_once"].as_str().unwrap().to_string();
+
+    // Missing secret refused
+    let no_secret = ctrl
+        .handle_request(IpcRequest {
+            id: "del-0".into(),
+            op: "vault.delete_profile".into(),
+            payload: json!({ "workspace_id": ws_id, "confirm_delete": true }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(!no_secret.ok);
+    assert_eq!(no_secret.error.unwrap().code, ErrorCode::InvalidPassphrase);
+
+    // Wrong passphrase refused (profile intact)
+    let bad_pass = ctrl
+        .handle_request(IpcRequest {
+            id: "del-1".into(),
+            op: "vault.delete_profile".into(),
+            payload: json!({ "workspace_id": ws_id, "confirm_delete": true, "passphrase": "wrong-password" }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(!bad_pass.ok);
+    assert!(dir.path().join("workspaces").join(&ws_id).exists());
+
+    // Recovery key authorizes deletion cleanly
+    let ok_rk = ctrl
+        .handle_request(IpcRequest {
+            id: "del-rk".into(),
+            op: "vault.delete_profile".into(),
+            payload: json!({ "workspace_id": ws_id, "confirm_delete": true, "recovery_key": recovery_key }),
+            session_token: None,
+            origin: Some("app://hub".into()),
+            is_main_frame: Some(true),
+        })
+        .await;
+    assert!(ok_rk.ok, "Expected recovery key to authorize delete: {:?}", ok_rk.error);
+    assert!(!dir.path().join("workspaces").join(&ws_id).exists());
+}
+
+#[test]
+fn ai_provider_catalog_models_and_friendly_http_error_mapping() {
+    use daily_check_ai_agent::providers::{normalize_gemini_model_path, AiProvider, AiProviderCatalog};
+    use daily_check_error::{map_ai_http_error, map_ai_network_error};
+
+    let cat = AiProviderCatalog::load(None).expect("bundled Settings/ai_providers.json must parse");
+    assert_eq!(cat.default_model(AiProvider::Gemini), "models/gemini-3.8-flash");
+    assert_eq!(cat.default_model(AiProvider::Anthropic), "claude-sonnet-4-6");
+    assert_eq!(normalize_gemini_model_path("models/gemini-3.8-flash"), "models/gemini-3.8-flash");
+    assert_eq!(normalize_gemini_model_path("gemini-3.8-flash"), "models/gemini-3.8-flash");
+    assert_eq!(
+        cat.endpoint_url_for(AiProvider::Gemini, "models/gemini-3.8-flash").unwrap(),
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
+    );
+    assert_eq!(
+        cat.endpoint_url_for(AiProvider::Anthropic, "claude-sonnet-4-6").unwrap(),
+        "https://api.anthropic.com/v1/messages"
+    );
+
+    let e401 = map_ai_http_error("Google Gemini", "models/gemini-3.8-flash", 401, Some("invalid key"));
+    assert_eq!(e401.code, ErrorCode::AiInvalidKey);
+    assert!(e401.remediation.contains("separate from API keys"));
+
+    let e429 = map_ai_http_error("OpenAI", "gpt-4.1-mini", 429, Some("quota exceeded"));
+    assert_eq!(e429.code, ErrorCode::AiQuotaExceeded);
+    assert!(e429.remediation.to_lowercase().contains("credits"));
+
+    let e404 = map_ai_http_error("Google Gemini", "models/gemini-2.0-flash", 404, Some("not found"));
+    assert_eq!(e404.code, ErrorCode::AiModelNotFound);
+    assert!(e404.user_message.contains("retired"));
+
+    let enet = map_ai_network_error("Anthropic", false, "dns error");
+    assert_eq!(enet.code, ErrorCode::AiNetworkUnavailable);
+    assert!(enet.remediation.to_lowercase().contains("internet connection"));
+}

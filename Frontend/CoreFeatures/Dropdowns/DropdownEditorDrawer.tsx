@@ -5,9 +5,11 @@ import {
   ArrowUp,
   Check,
   GitMerge,
+  Link2,
   Lock,
   Pencil,
   Plus,
+  RefreshCw,
   SlidersHorizontal,
   ToggleLeft,
   ToggleRight,
@@ -16,9 +18,9 @@ import {
 } from 'lucide-react';
 import { ipcInvoke } from '../../src/ipc/client';
 import type { DropdownOption } from '../../src/types';
-import { HeaderFilterBar, ModalDialog } from '../SharedUI/Primitives';
+import { ModalDialog } from '../SharedUI/Primitives';
 
-const CATEGORY_LABELS: Record<string, string> = {
+export const CATEGORY_LABELS: Record<string, string> = {
   area: 'Task Area',
   task_type: 'Task Type',
   priority: 'Priority',
@@ -34,15 +36,86 @@ const CATEGORY_LABELS: Record<string, string> = {
   event_category: 'Event Category',
 };
 
+export interface DropdownPageGroup {
+  page: string;
+  categories: string[];
+}
+
+export const DROPDOWN_PAGE_GROUPS: DropdownPageGroup[] = [
+  {
+    page: 'Task Manager',
+    categories: ['area', 'task_type', 'priority', 'status', 'energy_level', 'preferred_time'],
+  },
+  {
+    page: 'Skills',
+    categories: ['skill_category', 'skill_status', 'priority'],
+  },
+  {
+    page: 'Learning History',
+    categories: ['learning_activity_type', 'resource_type', 'learning_mode'],
+  },
+  {
+    page: 'Diary',
+    categories: ['mood'],
+  },
+  {
+    page: 'Planners',
+    categories: ['event_category'],
+  },
+];
+
+/** Authoritative list of every page where each dropdown category is displayed or edited. */
+export const CATEGORY_SYNCED_PAGES: Record<string, string[]> = {
+  area: ['Task Manager', 'Overview', 'Analytics & Reviews'],
+  task_type: ['Task Manager'],
+  priority: ['Task Manager', 'Skills', 'Overview', 'Analytics & Reviews'],
+  status: ['Task Manager', 'Overview', 'Diary', 'Planners', 'Roadmap', 'Analytics & Reviews'],
+  energy_level: ['Task Manager'],
+  preferred_time: ['Task Manager'],
+  skill_category: ['Skills', 'Analytics & Reviews'],
+  skill_status: ['Skills'],
+  mood: ['Diary', 'Analytics & Reviews'],
+  learning_activity_type: ['Learning History', 'Diary'],
+  resource_type: ['Learning History'],
+  learning_mode: ['Learning History'],
+  event_category: ['Planners', 'Overview', 'Diary'],
+};
+
 const COLOR_TOKENS = ['accent', 'success', 'warning', 'danger', 'muted', 'chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5'];
+
+export function getSyncedOtherPages(category: string, currentPage?: string): string[] {
+  const all = CATEGORY_SYNCED_PAGES[category] ?? [];
+  if (all.length <= 1) return [];
+  if (!currentPage) return all;
+  return all.filter((p) => p !== currentPage);
+}
+
+const SyncedPagesNotice: React.FC<{ category: string; currentPage?: string }> = ({
+  category,
+  currentPage,
+}) => {
+  const others = getSyncedOtherPages(category, currentPage);
+  if (others.length === 0) return null;
+  return (
+    <div className="banner banner-info mb-3" style={{ padding: '8px 12px' }}>
+      <span className="flex-row small" style={{ gap: 6 }}>
+        <RefreshCw size={14} />
+        <span>
+          <strong>Synced with: {others.join(', ')}</strong> — edits, renames, and disables auto-sync everywhere immediately.
+        </span>
+      </span>
+    </div>
+  );
+};
 
 const DropdownCategoryManager: React.FC<{
   category: string;
+  currentPage?: string;
   options: DropdownOption[];
   writeFrozen?: boolean;
   onChanged: () => void;
   onError: (msg: string) => void;
-}> = ({ category, options, writeFrozen = false, onChanged, onError }) => {
+}> = ({ category, currentPage, options, writeFrozen = false, onChanged, onError }) => {
   const catOptions = useMemo(
     () =>
       options
@@ -198,6 +271,8 @@ const DropdownCategoryManager: React.FC<{
 
   return (
     <div>
+      <SyncedPagesNotice category={category} currentPage={currentPage} />
+
       {inlineError && (
         <div className="banner banner-warning" role="alert">
           <span className="flex-row small">
@@ -415,7 +490,7 @@ const DropdownCategoryManager: React.FC<{
           <GitMerge size={15} /> Safe Merge & Reassign
         </h4>
         <p className="small muted" style={{ marginTop: 0 }}>
-          Moves all records using one option to another, then disables the source option safely.
+          Moves all records using one option to another across every synced page, then disables the source option safely.
         </p>
         <div className="grid-2">
           <select className="select" value={mergeFrom} onChange={(e) => setMergeFrom(e.target.value)}>
@@ -475,24 +550,28 @@ export const DropdownEditorDrawer: React.FC<{
   </ModalDialog>
 );
 
-/** Dedicated full-page Dropdown Manager with horizontal header category tabs. */
+/** Dedicated full-page Dropdown Manager organized cleanly by Page Name with live cross-page sync indicators. */
 export const DropdownsScreen: React.FC<{
   options: DropdownOption[];
   writeFrozen: boolean;
   onChanged: () => void;
   onError: (msg: string) => void;
 }> = ({ options, writeFrozen, onChanged, onError }) => {
-  const categories = useMemo(() => {
-    const known = Object.keys(CATEGORY_LABELS);
-    const present = Array.from(new Set(options.map((o) => o.category)));
-    const ordered = [...known.filter((c) => present.includes(c) || known.includes(c))];
-    for (const c of present) {
-      if (!ordered.includes(c)) ordered.push(c);
-    }
-    return ordered;
+  const pageGroups = useMemo(() => {
+    const mappedCats = new Set(DROPDOWN_PAGE_GROUPS.flatMap((g) => g.categories));
+    const extras = Array.from(new Set(options.map((o) => o.category))).filter(
+      (c) => !mappedCats.has(c),
+    );
+    if (extras.length === 0) return DROPDOWN_PAGE_GROUPS;
+    return [...DROPDOWN_PAGE_GROUPS, { page: 'Custom / Other', categories: extras }];
   }, [options]);
 
-  const [activeCat, setActiveCat] = useState(categories[0] ?? 'area');
+  const [selected, setSelected] = useState<{ page: string; category: string }>({
+    page: pageGroups[0]?.page ?? 'Task Manager',
+    category: pageGroups[0]?.categories[0] ?? 'area',
+  });
+
+  const syncedOthers = getSyncedOtherPages(selected.category, selected.page);
 
   return (
     <div>
@@ -502,30 +581,75 @@ export const DropdownsScreen: React.FC<{
             <SlidersHorizontal size={22} color="var(--accent)" /> Dropdown Manager
           </h1>
           <p className="page-subtitle">
-            Complete preset lists across all categories. Default presets can be renamed or disabled/re-enabled only; custom options can be deleted safely.
+            Organized by Page Name. Shared dropdowns stay automatically synced everywhere — presets can be renamed or disabled/re-enabled only; custom options can be deleted safely.
           </p>
         </div>
       </div>
 
-      <HeaderFilterBar
-        ariaLabel="Dropdown categories"
-        activeId={activeCat}
-        onSelect={setActiveCat}
-        items={categories.map((cat) => ({
-          id: cat,
-          label: CATEGORY_LABELS[cat] ?? cat,
-          count: options.filter((o) => o.category === cat).length,
-        }))}
-      />
+      <div className="dropdowns-page-layout">
+        <aside className="card dropdowns-page-sidebar" aria-label="Dropdowns grouped by page">
+          {pageGroups.map((group) => (
+            <div key={group.page} className="dropdowns-page-group">
+              <div className="dropdowns-page-title">{group.page}</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {group.categories.map((cat) => {
+                  const isActive = selected.page === group.page && selected.category === cat;
+                  const count = options.filter((o) => o.category === cat).length;
+                  const isShared = (CATEGORY_SYNCED_PAGES[cat]?.length ?? 0) > 1;
+                  return (
+                    <button
+                      key={`${group.page}:${cat}`}
+                      type="button"
+                      className={`dropdowns-cat-item ${isActive ? 'active' : ''}`}
+                      aria-current={isActive ? 'true' : undefined}
+                      onClick={() => setSelected({ page: group.page, category: cat })}
+                    >
+                      <span className="flex-row" style={{ gap: 6, minWidth: 0 }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {CATEGORY_LABELS[cat] ?? cat}
+                        </span>
+                        {isShared && (
+                          <span title={`Synced with: ${getSyncedOtherPages(cat, group.page).join(', ')}`}>
+                            <Link2 size={12} color="var(--accent)" />
+                          </span>
+                        )}
+                      </span>
+                      <span className="filter-pill-count">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </aside>
 
-      <div className="card">
-        <DropdownCategoryManager
-          category={activeCat}
-          options={options}
-          writeFrozen={writeFrozen}
-          onChanged={onChanged}
-          onError={onError}
-        />
+        <div className="card">
+          <div className="flex-between mb-3">
+            <div>
+              <div className="small muted">{selected.page}</div>
+              <h2 className="card-title" style={{ fontSize: 19 }}>
+                {CATEGORY_LABELS[selected.category] ?? selected.category}
+              </h2>
+            </div>
+            <div className="flex-row">
+              <span className="badge mono">{selected.category}</span>
+              {syncedOthers.length > 0 && (
+                <span className="badge badge-accent">
+                  <RefreshCw size={11} /> Shared ({syncedOthers.length + 1} pages)
+                </span>
+              )}
+            </div>
+          </div>
+
+          <DropdownCategoryManager
+            category={selected.category}
+            currentPage={selected.page}
+            options={options}
+            writeFrozen={writeFrozen}
+            onChanged={onChanged}
+            onError={onError}
+          />
+        </div>
       </div>
     </div>
   );

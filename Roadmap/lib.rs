@@ -90,7 +90,7 @@ pub fn analyze_roadmap(nodes: &[RoadmapNode], edges: &[RoadmapEdge]) -> AppResul
     let node_map: BTreeMap<&str, &RoadmapNode> =
         nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    let mut preds: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut preds: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
     let mut indegree: BTreeMap<&str, usize> = BTreeMap::new();
 
     for n in nodes {
@@ -110,7 +110,10 @@ pub fn analyze_roadmap(nodes: &[RoadmapNode], edges: &[RoadmapEdge]) -> AppResul
             ));
         }
         adj.entry(e.from.as_str()).or_default().push(e.to.as_str());
-        preds.entry(e.to.as_str()).or_default().push(e.from.as_str());
+        preds
+            .entry(e.to.as_str())
+            .or_default()
+            .push((e.from.as_str(), e.kind.as_str()));
         *indegree.entry(e.to.as_str()).or_insert(0) += 1;
     }
 
@@ -172,7 +175,8 @@ pub fn analyze_roadmap(nodes: &[RoadmapNode], edges: &[RoadmapEdge]) -> AppResul
         let ps = preds.get(n.id.as_str()).map(|v| v.as_slice()).unwrap_or(&[]);
         let incomplete_req_preds: Vec<&str> = ps
             .iter()
-            .copied()
+            .filter(|&&(_, kind)| kind != "branch")
+            .map(|&(pid, _)| pid)
             .filter(|&pid| {
                 node_map
                     .get(pid)

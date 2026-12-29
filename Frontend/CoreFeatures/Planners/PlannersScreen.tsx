@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { ipcInvoke } from '../../src/ipc/client';
 import type { CalendarEvent, DropdownOption, SkillRecord, TaskRecord } from '../../src/types';
-import { formatMinutes, todayIso } from '../../src/types';
+import { formatMinutes, resolveOptionLabel, todayIso } from '../../src/types';
 import { HeaderFilterBar, ModalDialog, SelectWithManage } from '../SharedUI/Primitives';
 
 interface CheckItem {
@@ -393,16 +393,18 @@ export const PlannersScreen: React.FC<{
                     </button>
                   </div>
                   {dayEvents.map((ev) => (
-                    <button
-                      key={ev.id}
-                      type="button"
-                      className="small badge badge-accent"
-                      style={{ display: 'flex', justifyContent: 'space-between', width: '100%', marginBottom: 4, border: 0, cursor: 'pointer', whiteSpace: 'normal', textAlign: 'left' }}
-                      onClick={() => setEventModal(ev)}
-                    >
-                      <span>{ev.title}</span>
-                      <Pencil size={11} />
-                    </button>
+                    <div key={ev.id} className="small">
+                      <button
+                        type="button"
+                        className="small badge badge-accent"
+                        style={{ display: 'flex', justifyContent: 'space-between', width: '100%', marginBottom: 4, border: 0, cursor: 'pointer', whiteSpace: 'normal', textAlign: 'left' }}
+                        title={resolveOptionLabel(options, 'event_category', ev.category)}
+                        onClick={() => setEventModal(ev)}
+                      >
+                        <span>{ev.title}</span>
+                        <Pencil size={11} />
+                      </button>
+                    </div>
                   ))}
                   {dayTasks.map((t) => (
                     <div key={t.id} className="small" style={{ padding: '4px 0', borderBottom: '1px solid var(--border-subtle)' }}>{t.task_name}</div>

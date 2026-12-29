@@ -92,9 +92,22 @@ export const PluginsScreen: React.FC<{
           <h1 className="page-title">Sandboxed Plugins</h1>
           <p className="page-subtitle">Out-of-process Wasmtime worker · zero WASI/host imports · Ed25519 raw-byte signature verification · 32 MiB / 2s cap.</p>
         </div>
-        <button className="btn btn-primary" disabled={writeFrozen} onClick={() => setInstallOpen(true)}>
-          <Plus size={15} /> Install Signed Plugin
-        </button>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+          <span title="Plugin installation is paused until v1 plugins are published.">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled
+              aria-disabled="true"
+              title="Plugin installation is paused until v1 plugins are published."
+            >
+              <Plus size={15} /> Add Plugin
+            </button>
+          </span>
+          <span className="hint-text">
+            Plugin installation is paused until v1 plugins are published.
+          </span>
+        </div>
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

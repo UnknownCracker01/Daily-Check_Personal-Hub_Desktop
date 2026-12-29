@@ -19,7 +19,7 @@ import type {
   SkillRecord,
   TaskRecord,
 } from '../../src/types';
-import { formatMinutes, todayIso } from '../../src/types';
+import { formatMinutes, resolveOptionLabel, todayIso } from '../../src/types';
 import {
   EmptyState,
   HeaderFilterBar,
@@ -311,10 +311,12 @@ export const TaskManagerScreen: React.FC<{
           </div>
           <select className="select" style={{ width: 'auto' }} value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value)}>
             <option value="">All priorities</option>
-            <option value="Critical">Critical</option>
-            <option value="High">High</option>
-            <option value="Medium">Medium</option>
-            <option value="Low">Low</option>
+            {options
+              .filter((o) => o.category === 'priority' && o.is_active)
+              .sort((a, b) => a.sort_order - b.sort_order)
+              .map((o) => (
+                <option key={o.id} value={o.value}>{o.label}</option>
+              ))}
           </select>
         </div>
       </div>
@@ -359,7 +361,7 @@ export const TaskManagerScreen: React.FC<{
                       {t.task_name}
                     </button>
                     <div className="small muted flex-row">
-                      <span>{t.area}</span>
+                      <span>{resolveOptionLabel(options, 'area', t.area)}</span>
                       {t.dependency_status === 'blocked' && (
                         <span className="badge badge-danger"><AlertTriangle size={11} /> Blocked by dependency</span>
                       )}
@@ -369,10 +371,10 @@ export const TaskManagerScreen: React.FC<{
                   <td><span className="badge">{t.task_kind.replace('_', ' ')}</span></td>
                   <td>
                     <span className={`badge ${t.priority === 'Critical' ? 'badge-danger' : t.priority === 'High' ? 'badge-warning' : 'badge-accent'}`}>
-                      {t.priority}
+                      {resolveOptionLabel(options, 'priority', t.priority)}
                     </span>
                   </td>
-                  <td><span className={`badge ${isDoneStatus(t.status) ? 'badge-success' : t.status === 'Blocked' ? 'badge-danger' : ''}`}>{t.status}</span></td>
+                  <td><span className={`badge ${isDoneStatus(t.status) ? 'badge-success' : t.status === 'Blocked' ? 'badge-danger' : ''}`}>{resolveOptionLabel(options, 'status', t.status)}</span></td>
                   <td className="tabular small">{t.due_date ?? '—'}</td>
                   <td style={{ width: 120 }}><ProgressBar value={t.progress_pct} /></td>
                   <td className="tabular small muted">{formatMinutes(t.actual_minutes)} / {formatMinutes(t.estimated_minutes)}</td>
@@ -418,12 +420,12 @@ export const TaskManagerScreen: React.FC<{
             <div key={t.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div className="flex-between">
                 <span className={`badge ${t.priority === 'Critical' ? 'badge-danger' : t.priority === 'High' ? 'badge-warning' : 'badge-accent'}`}>
-                  {t.priority}
+                  {resolveOptionLabel(options, 'priority', t.priority)}
                 </span>
-                <span className="badge">{t.status}</span>
+                <span className="badge">{resolveOptionLabel(options, 'status', t.status)}</span>
               </div>
               <h3 style={{ margin: 0, cursor: 'pointer' }} onClick={() => openEdit(t)}>{t.task_name}</h3>
-              <div className="small muted">{t.area} · {t.due_date ?? 'Unscheduled'} · {formatMinutes(t.estimated_minutes)}</div>
+              <div className="small muted">{resolveOptionLabel(options, 'area', t.area)} · {t.due_date ?? 'Unscheduled'} · {formatMinutes(t.estimated_minutes)}</div>
               {t.dependency_status === 'blocked' && (
                 <span className="badge badge-danger"><AlertTriangle size={12} /> Blocked prerequisite</span>
               )}

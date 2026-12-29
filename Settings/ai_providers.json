@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "providers": {
+    "gemini": {
+      "display_name": "Google Gemini",
+      "endpoint_base": "https://generativelanguage.googleapis.com/v1beta",
+      "default_model": "models/gemini-3.8-flash",
+      "models": [
+        "models/gemini-3.8-flash",
+        "models/gemini-2.5-flash",
+        "models/gemini-2.5-pro"
+      ],
+      "input_cost_micro_usd_per_1m": 100000,
+      "output_cost_micro_usd_per_1m": 400000
+    },
+    "openai": {
+      "display_name": "OpenAI",
+      "endpoint": "https://api.openai.com/v1/chat/completions",
+      "default_model": "gpt-4.1-mini",
+      "models": [
+        "gpt-4.1-mini",
+        "gpt-4.1",
+        "gpt-4o-mini",
+        "gpt-4o"
+      ],
+      "input_cost_micro_usd_per_1m": 150000,
+      "output_cost_micro_usd_per_1m": 600000
+    },
+    "anthropic": {
+      "display_name": "Anthropic",
+      "endpoint": "https://api.anthropic.com/v1/messages",
+      "anthropic_version": "2023-06-01",
+      "max_tokens": 2048,
+      "default_model": "claude-sonnet-4-6",
+      "models": [
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5",
+        "claude-opus-4-6",
+        "claude-sonnet-4-5"
+      ],
+      "input_cost_micro_usd_per_1m": 3000000,
+      "output_cost_micro_usd_per_1m": 15000000
+    }
+  }
+}

@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { ipcInvoke } from '../../src/ipc/client';
 import type { DropdownOption, SkillRecord } from '../../src/types';
-import { formatMinutes } from '../../src/types';
+import { formatMinutes, resolveOptionLabel } from '../../src/types';
 import {
   EmptyState,
   EvidenceAttachmentField,
@@ -142,14 +142,14 @@ export const SkillsScreen: React.FC<{
             return (
               <div key={s.id} className="card" style={{ opacity: s.archived ? 0.65 : 1 }}>
                 <div className="flex-between mb-2">
-                  <span className="badge badge-accent">{s.category}</span>
+                  <span className="badge badge-accent">{resolveOptionLabel(options, 'skill_category', s.category)}</span>
                   <span className="badge tabular">L{s.current_level} → L{s.target_level}</span>
                 </div>
                 <h3 style={{ margin: '0 0 4px' }}>{s.skill_name}</h3>
                 <div className="small muted tabular mb-3">
-                  {formatMinutes(s.total_minutes)} logged · Last: {s.last_practiced ?? 'Never'}
+                  {formatMinutes(s.total_minutes)} logged · {resolveOptionLabel(options, 'priority', s.priority)} · Last: {s.last_practiced ?? 'Never'}
                 </div>
-                <ProgressBar value={s.progress_pct} label={`Confidence ${s.confidence}/5 · ${s.overall_status}`} />
+                <ProgressBar value={s.progress_pct} label={`Confidence ${s.confidence}/5 · ${resolveOptionLabel(options, 'skill_status', s.overall_status)}`} />
                 {s.next_goal && <p className="small muted mt-2">Next: {s.next_goal}</p>}
                 <div className="flex-between mt-3">
                   <div className="row-actions">
@@ -244,9 +244,10 @@ export const SkillsScreen: React.FC<{
               <label className="field-label">Skill Name</label>
               <input className="input" value={editing.skill_name ?? ''} onChange={(e) => setEditing({ ...editing, skill_name: e.target.value })} placeholder="e.g., Rust Systems Programming" required />
             </div>
-            <div className="grid-2">
+            <div className="grid-3">
               <SelectWithManage label="Category" category="skill_category" value={editing.category ?? ''} options={options} onChange={(v) => setEditing({ ...editing, category: v })} onManage={onManageDropdown} />
               <SelectWithManage label="Status" category="skill_status" value={editing.overall_status ?? 'Active'} options={options} onChange={(v) => setEditing({ ...editing, overall_status: v })} onManage={onManageDropdown} />
+              <SelectWithManage label="Priority" category="priority" value={editing.priority ?? 'Medium'} options={options} onChange={(v) => setEditing({ ...editing, priority: v })} onManage={onManageDropdown} />
             </div>
             <div className="grid-4" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
               <div className="field"><label className="field-label">Current Lvl</label><input type="number" min={1} max={5} className="input" value={editing.current_level ?? 1} onChange={(e) => setEditing({ ...editing, current_level: Number(e.target.value) })} /></div>

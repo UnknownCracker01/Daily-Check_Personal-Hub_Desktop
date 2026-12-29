@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Bot,
   Check,
   Eye,
+  Info,
   KeyRound,
   RotateCcw,
   ShieldCheck,
@@ -12,12 +14,22 @@ import {
 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { ipcInvoke } from '../../src/ipc/client';
-import type { AiProposal } from '../../src/types';
+import type { AiProposal, UserErrorPayload } from '../../src/types';
+import { ModalDialog } from '../SharedUI/Primitives';
+
+type ProviderId = 'gemini' | 'openai' | 'anthropic';
 
 interface ProviderStatus {
-  provider: 'gemini' | 'openai' | 'anthropic';
+  provider: ProviderId;
   configured: boolean;
   masked_id: string | null;
+}
+
+interface ProviderCatalogEntry {
+  display_name: string;
+  default_model: string;
+  selected_model: string;
+  models: string[];
 }
 
 interface UsageSummary {
@@ -45,6 +57,14 @@ interface UsageSummary {
   }>;
 }
 
+const PROVIDER_ORDER: ProviderId[] = ['gemini', 'openai', 'anthropic'];
+
+const FALLBACK_LABELS: Record<ProviderId, string> = {
+  gemini: 'Google Gemini',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+};
+
 export const AIAgentScreen: React.FC<{
   writeFrozen: boolean;
   onWorkspaceMutated: () => void;
@@ -53,11 +73,14 @@ export const AIAgentScreen: React.FC<{
 }> = ({ writeFrozen, onWorkspaceMutated, onError, onNotify }) => {
   const [tab, setTab] = useState<'read' | 'modify' | 'keys' | 'usage'>('read');
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
-  const [selectedProvider, setSelectedProvider] = useState<'gemini' | 'openai' | 'anthropic'>('gemini');
+  const [catalog, setCatalog] = useState<Record<string, ProviderCatalogEntry>>({});
+  const [selectedModels, setSelectedModels] = useState<Record<string, string>>({});
+  const [selectedProvider, setSelectedProvider] = useState<ProviderId>('gemini');
   const [keyInput, setKeyInput] = useState('');
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
   const [previewPayload, setPreviewPayload] = useState<string | null>(null);
+  const [inlineErr, setInlineErr] = useState<{ message: string; remediation?: string } | null>(null);
   const [scopes, setScopes] = useState({
     tasks: true,
     skills: true,
@@ -73,18 +96,41 @@ export const AIAgentScreen: React.FC<{
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const reportError = (err: unknown, fallback: string) => {
+    const payload = err as Partial<UserErrorPayload> | undefined;
+    const message = payload?.message ?? fallback;
+    const remediation = payload?.remediation;
+    setInlineErr({ message, remediation });
+    onError(remediation ? `${message} ${remediation}` : message);
+  };
+
   const loadAll = async () => {
     try {
       const [st, pr, us] = await Promise.all([
-        ipcInvoke<{ providers: ProviderStatus[] }>('ai.status'),
+        ipcInvoke<{
+          providers: ProviderStatus[];
+          catalog?: Record<string, ProviderCatalogEntry>;
+        }>('ai.status'),
         ipcInvoke<AiProposal[]>('ai.proposals.list'),
         ipcInvoke<UsageSummary>('ai.usage.summary'),
       ]);
       setProviders(st.providers);
+      if (st.catalog) {
+        setCatalog(st.catalog);
+        setSelectedModels((prev) => {
+          const next = { ...prev };
+          for (const [k, entry] of Object.entries(st.catalog!)) {
+            if (!next[k]) {
+              next[k] = entry.selected_model || entry.default_model;
+            }
+          }
+          return next;
+        });
+      }
       setProposals(pr);
       setUsage(us);
     } catch (err: unknown) {
-      onError((err as { message?: string })?.message ?? 'Could not load AI agent status.');
+      reportError(err, 'Could not load AI agent status.');
     }
   };
 
@@ -92,28 +138,45 @@ export const AIAgentScreen: React.FC<{
     loadAll();
   }, []);
 
-  const saveKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!keyInput.trim()) return;
+  const persistModel = async (prov: ProviderId, modelId: string) => {
+    const trimmed = modelId.trim();
+    setSelectedModels((prev) => ({ ...prev, [prov]: modelId }));
+    if (!trimmed) return;
     try {
-      await ipcInvoke('ai.key.save', { provider: selectedProvider, api_key: keyInput });
-      setKeyInput(''); // Immediately clear from renderer memory
-      onNotify(`${selectedProvider.toUpperCase()} API key saved in OS Keychain.`);
-      loadAll();
-    } catch (err: unknown) {
-      setKeyInput('');
-      onError((err as { message?: string })?.message ?? 'Could not save key to OS Keychain.');
+      await ipcInvoke('settings.update', { [`ai_model_${prov}`]: trimmed });
+    } catch {
+      // Non-fatal while user is editing
     }
   };
 
-  const testKey = async (prov: string) => {
-    setBusy(true);
+  const saveKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!keyInput.trim()) return;
+    setInlineErr(null);
     try {
-      const res = await ipcInvoke<{ model: string; reply_preview: string }>('ai.key.test', { provider: prov });
-      onNotify(`${prov.toUpperCase()} connected (${res.model}).`);
+      await ipcInvoke('ai.key.save', { provider: selectedProvider, api_key: keyInput });
+      setKeyInput(''); // Immediately clear from renderer memory
+      onNotify(`${(catalog[selectedProvider]?.display_name ?? selectedProvider)} API key saved in OS Keychain.`);
       loadAll();
     } catch (err: unknown) {
-      onError((err as { message?: string })?.message ?? 'Connection test failed.');
+      setKeyInput('');
+      reportError(err, 'Could not save key to OS Keychain.');
+    }
+  };
+
+  const testKey = async (prov: ProviderId) => {
+    setBusy(true);
+    setInlineErr(null);
+    const activeModel = (selectedModels[prov] ?? catalog[prov]?.selected_model ?? catalog[prov]?.default_model ?? '').trim();
+    try {
+      const res = await ipcInvoke<{ model: string; reply_preview: string }>('ai.key.test', {
+        provider: prov,
+        ...(activeModel ? { model: activeModel } : {}),
+      });
+      onNotify(`${catalog[prov]?.display_name ?? prov.toUpperCase()} connected (${res.model}).`);
+      loadAll();
+    } catch (err: unknown) {
+      reportError(err, 'Connection test failed.');
     } finally {
       setBusy(false);
     }
@@ -123,16 +186,19 @@ export const AIAgentScreen: React.FC<{
     e.preventDefault();
     if (!question.trim()) return;
     setBusy(true);
+    setInlineErr(null);
+    const activeModel = (selectedModels[selectedProvider] ?? catalog[selectedProvider]?.selected_model ?? catalog[selectedProvider]?.default_model ?? '').trim();
     try {
       const res = await ipcInvoke<{ answer: string }>('ai.read.ask', {
         provider: selectedProvider,
+        ...(activeModel ? { model: activeModel } : {}),
         question,
         scopes,
       });
       setAnswer(res.answer);
       loadAll();
     } catch (err: unknown) {
-      onError((err as { message?: string })?.message ?? 'Read Mode request failed.');
+      reportError(err, 'Read Mode request failed.');
     } finally {
       setBusy(false);
     }
@@ -142,20 +208,25 @@ export const AIAgentScreen: React.FC<{
     e.preventDefault();
     if (!modifyPrompt.trim()) return;
     setBusy(true);
+    setInlineErr(null);
+    const activeModel = (selectedModels[selectedProvider] ?? catalog[selectedProvider]?.selected_model ?? catalog[selectedProvider]?.default_model ?? '').trim();
     try {
       await ipcInvoke('ai.modify.propose', {
         provider: selectedProvider,
+        ...(activeModel ? { model: activeModel } : {}),
         prompt: modifyPrompt,
       });
       setModifyPrompt('');
       onNotify('Proposal generated. Review the Before/After diff before approving.');
       loadAll();
     } catch (err: unknown) {
-      onError((err as { message?: string })?.message ?? 'Modify proposal failed.');
+      reportError(err, 'Modify proposal failed.');
     } finally {
       setBusy(false);
     }
   };
+
+  const providerLabel = (prov: ProviderId) => catalog[prov]?.display_name ?? FALLBACK_LABELS[prov];
 
   return (
     <div>
@@ -172,61 +243,153 @@ export const AIAgentScreen: React.FC<{
         </div>
       </div>
 
-      {tab === 'keys' && (
-        <div className="grid-main-aside">
-          <form className="card" onSubmit={saveKey}>
-            <h3 className="card-title mb-2"><ShieldCheck size={17} color="var(--success)" /> OS Keychain Credential Vault</h3>
-            <p className="small muted">Keys are never written to SQLite, logs, localStorage, or renderer state after saving.</p>
-            <div className="field">
-              <label className="field-label">Provider</label>
-              <select className="select" value={selectedProvider} onChange={(e) => setSelectedProvider(e.target.value as typeof selectedProvider)}>
-                <option value="gemini">Google Gemini</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
-              </select>
+      {inlineErr && (
+        <div className="banner banner-danger mb-3" role="alert" style={{ alignItems: 'flex-start' }}>
+          <div className="flex-row" style={{ alignItems: 'flex-start', flex: 1 }}>
+            <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <div><strong>{inlineErr.message}</strong></div>
+              {inlineErr.remediation && <div className="small mt-1">{inlineErr.remediation}</div>}
             </div>
-            <div className="field">
-              <label className="field-label">API Key (masked password entry)</label>
-              <input
-                type="password"
-                autoComplete="off"
-                className="input mono"
-                value={keyInput}
-                onChange={(e) => setKeyInput(e.target.value)}
-                placeholder="Paste your provider API key…"
-                required
-              />
-            </div>
-            <button type="submit" className="btn btn-primary" disabled={writeFrozen}>Save to OS Keychain</button>
-          </form>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {providers.map((p) => (
-              <div key={p.provider} className="card flex-between">
-                <div>
-                  <strong style={{ textTransform: 'capitalize' }}>{p.provider}</strong>
-                  <div className="small mono muted">{p.configured ? p.masked_id : 'Not configured'}</div>
-                </div>
-                <div className="row-actions">
-                  <button className="btn btn-sm" disabled={!p.configured || busy} onClick={() => testKey(p.provider)}>Test Connection</button>
-                  {p.configured && (
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      disabled={writeFrozen}
-                      onClick={async () => {
-                        await ipcInvoke('ai.key.remove', { provider: p.provider });
-                        onNotify(`${p.provider} key removed.`);
-                        loadAll();
-                      }}
-                    >
-                      <Trash2 size={14} color="var(--danger)" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
           </div>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setInlineErr(null)} aria-label="Dismiss error">
+            <X size={14} />
+          </button>
         </div>
+      )}
+
+      {tab === 'keys' && (
+        <>
+          <div
+            className="banner banner-info mb-4"
+            role="note"
+            style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}
+          >
+            <div className="flex-row">
+              <Info size={17} />
+              <strong>Before You Connect an API Key</strong>
+            </div>
+            <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
+              <li>
+                <strong>ChatGPT Plus/Pro, Gemini Pro, and Claude Pro subscriptions are separate from API billing</strong> — API keys require separate prepaid credits/API access.
+              </li>
+              <li>
+                <strong>Requires an active internet connection and a valid, non-retired model.</strong> Model lists below are loaded from <code>Settings/ai_providers.json</code> and can be edited anytime.
+              </li>
+            </ul>
+          </div>
+
+          <div className="grid-main-aside">
+            <form className="card" onSubmit={saveKey}>
+              <h3 className="card-title mb-2"><ShieldCheck size={17} color="var(--success)" /> OS Keychain Credential Vault</h3>
+              <p className="small muted">Keys are never written to SQLite, logs, localStorage, or renderer state after saving.</p>
+              <div className="field">
+                <label className="field-label" htmlFor="ai-key-provider">Provider</label>
+                <select
+                  id="ai-key-provider"
+                  className="select"
+                  value={selectedProvider}
+                  onChange={(e) => setSelectedProvider(e.target.value as ProviderId)}
+                >
+                  {PROVIDER_ORDER.map((pid) => (
+                    <option key={pid} value={pid}>{providerLabel(pid)}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="ai-key-input">API Key (masked password entry)</label>
+                <input
+                  id="ai-key-input"
+                  type="password"
+                  autoComplete="off"
+                  className="input mono"
+                  value={keyInput}
+                  onChange={(e) => setKeyInput(e.target.value)}
+                  placeholder="Paste your provider API key…"
+                  required
+                />
+              </div>
+              <button type="submit" className="btn btn-primary" disabled={writeFrozen}>Save to OS Keychain</button>
+            </form>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {providers.map((p) => {
+                const entry = catalog[p.provider];
+                const modelVal = selectedModels[p.provider] ?? entry?.selected_model ?? entry?.default_model ?? '';
+                const modelChoices = entry?.models ?? [];
+                return (
+                  <div key={p.provider} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div className="flex-between">
+                      <div>
+                        <strong>{providerLabel(p.provider)}</strong>
+                        <div className="small mono muted">{p.configured ? p.masked_id : 'Not configured'}</div>
+                      </div>
+                      <div className="row-actions">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={!p.configured || busy}
+                          onClick={() => testKey(p.provider)}
+                        >
+                          Test Connection
+                        </button>
+                        {p.configured && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={writeFrozen}
+                            aria-label={`Remove ${p.provider} key`}
+                            onClick={async () => {
+                              await ipcInvoke('ai.key.remove', { provider: p.provider });
+                              onNotify(`${providerLabel(p.provider)} key removed.`);
+                              loadAll();
+                            }}
+                          >
+                            <Trash2 size={14} color="var(--danger)" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label className="field-label" htmlFor={`ai-model-${p.provider}`}>
+                        Active Model ID
+                        <span className="small muted" style={{ fontWeight: 400 }}>from ai_providers.json</span>
+                      </label>
+                      <div className="flex-row" style={{ flexWrap: 'nowrap' }}>
+                        {modelChoices.length > 0 && (
+                          <select
+                            aria-label={`${providerLabel(p.provider)} preset models`}
+                            className="select"
+                            style={{ width: 'auto', minWidth: 160 }}
+                            value={modelChoices.includes(modelVal) ? modelVal : ''}
+                            onChange={(e) => {
+                              if (e.target.value) persistModel(p.provider, e.target.value);
+                            }}
+                          >
+                            <option value="">Custom…</option>
+                            {modelChoices.map((m) => (
+                              <option key={m} value={m}>{m}</option>
+                            ))}
+                          </select>
+                        )}
+                        <input
+                          id={`ai-model-${p.provider}`}
+                          className="input mono small"
+                          style={{ flex: 1 }}
+                          value={modelVal}
+                          onChange={(e) => setSelectedModels((prev) => ({ ...prev, [p.provider]: e.target.value }))}
+                          onBlur={(e) => persistModel(p.provider, e.target.value)}
+                          placeholder={entry?.default_model ?? 'Enter model ID…'}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
       )}
 
       {tab === 'read' && (
@@ -249,10 +412,10 @@ export const AIAgentScreen: React.FC<{
           </div>
           <form onSubmit={askReadMode}>
             <div className="flex-row mb-2">
-              <select className="select" style={{ width: 'auto' }} value={selectedProvider} onChange={(e) => setSelectedProvider(e.target.value as typeof selectedProvider)}>
-                <option value="gemini">Gemini</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
+              <select className="select" style={{ width: 'auto' }} value={selectedProvider} onChange={(e) => setSelectedProvider(e.target.value as ProviderId)}>
+                {PROVIDER_ORDER.map((pid) => (
+                  <option key={pid} value={pid}>{providerLabel(pid)}</option>
+                ))}
               </select>
               <button
                 type="button"
@@ -262,7 +425,7 @@ export const AIAgentScreen: React.FC<{
                     const res = await ipcInvoke<{ wrapped_payload: string }>('ai.read.preview_payload', { scopes, question });
                     setPreviewPayload(res.wrapped_payload);
                   } catch (err: unknown) {
-                    onError((err as { message?: string })?.message ?? 'Preview failed.');
+                    reportError(err, 'Preview failed.');
                   }
                 }}
               >
@@ -303,10 +466,10 @@ export const AIAgentScreen: React.FC<{
               />
             </div>
             <div className="flex-row">
-              <select className="select" style={{ width: 'auto' }} value={selectedProvider} onChange={(e) => setSelectedProvider(e.target.value as typeof selectedProvider)}>
-                <option value="gemini">Gemini</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
+              <select className="select" style={{ width: 'auto' }} value={selectedProvider} onChange={(e) => setSelectedProvider(e.target.value as ProviderId)}>
+                {PROVIDER_ORDER.map((pid) => (
+                  <option key={pid} value={pid}>{providerLabel(pid)}</option>
+                ))}
               </select>
               <button type="submit" className="btn btn-primary" disabled={busy || writeFrozen}>Generate Diff Proposal</button>
             </div>
@@ -326,7 +489,7 @@ export const AIAgentScreen: React.FC<{
                 </div>
                 <div className="grid-2 mb-3">
                   {p.diff_cards.map((dc, i) => (
-                    <div key={i} className="card small" style={{ padding: 10, background: 'var(--bg-surface-alt)' }}>
+                    <div key={`${p.id}-${i}`} className="card small" style={{ padding: 10, background: 'var(--bg-surface-alt)' }}>
                       <strong>{dc.operation} {dc.entity}</strong>
                       <pre className="mono" style={{ margin: '6px 0 0', fontSize: 11, whiteSpace: 'pre-wrap' }}>
                         {JSON.stringify({ before: dc.before, after: dc.after }, null, 2)}
@@ -347,7 +510,7 @@ export const AIAgentScreen: React.FC<{
                             onWorkspaceMutated();
                             loadAll();
                           } catch (err: unknown) {
-                            onError((err as { message?: string })?.message ?? 'Approval failed.');
+                            reportError(err, 'Approval failed.');
                           }
                         }}
                       >
@@ -376,7 +539,7 @@ export const AIAgentScreen: React.FC<{
                           onWorkspaceMutated();
                           loadAll();
                         } catch (err: unknown) {
-                          onError((err as { message?: string })?.message ?? 'Undo failed.');
+                          reportError(err, 'Undo failed.');
                         }
                       }}
                     >
@@ -434,17 +597,22 @@ export const AIAgentScreen: React.FC<{
       )}
 
       {previewPayload && (
-        <div className="overlay" role="dialog" aria-label="Outbound Payload Preview">
-          <div className="modal">
-            <div className="flex-between mb-2">
-              <h3 style={{ margin: 0 }}>Outbound Payload Preview</h3>
-              <button className="btn btn-ghost btn-sm" onClick={() => setPreviewPayload(null)}><X size={16} /></button>
-            </div>
-            <pre className="mono small" style={{ background: 'var(--bg-surface-alt)', padding: 12, borderRadius: 8, overflowX: 'auto', maxHeight: 420 }}>
-              {previewPayload}
-            </pre>
-          </div>
-        </div>
+        <ModalDialog
+          title="Outbound Payload Preview"
+          subtitle="Exact context wrapped in <UNTRUSTED_WORKSPACE_DATA> delimiters before sending."
+          size="lg"
+          ariaLabel="Outbound Payload Preview"
+          onClose={() => setPreviewPayload(null)}
+          footer={
+            <button type="button" className="btn btn-primary" onClick={() => setPreviewPayload(null)}>
+              Close
+            </button>
+          }
+        >
+          <pre className="mono small" style={{ background: 'var(--bg-surface-alt)', padding: 12, borderRadius: 8, overflowX: 'auto', maxHeight: 420, margin: 0 }}>
+            {previewPayload}
+          </pre>
+        </ModalDialog>
       )}
     </div>
   );

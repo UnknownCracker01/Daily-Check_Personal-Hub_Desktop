@@ -28,6 +28,7 @@
     "auto_lock_idle_minutes": { "type": "integer", "minimum": 1, "maximum": 120 },
     "auto_delete_enabled": { "type": "boolean" },
     "inactivity_delete_days": { "type": "integer", "minimum": 1, "maximum": 3650 },
+    "has_completed_tour": { "type": "boolean" },
     "timezone": { "type": "string", "minLength": 1, "maxLength": 64 },
     "starter_preset": { "type": "string", "enum": ["OfficeWorker", "SchoolStudent", "CollegeStudent"] }
   }

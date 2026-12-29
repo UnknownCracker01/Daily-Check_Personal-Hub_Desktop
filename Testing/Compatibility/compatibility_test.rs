@@ -159,4 +159,38 @@ fn showcase_3month_internship_backup_validates_and_restores_cleanly() {
     let (_cipher, qc_ok, fk_ok) = db.verify_health().unwrap();
     assert!(qc_ok);
     assert!(fk_ok);
+
+    // Assert realistic human-like status mix + custom vs preset dropdown options
+    let parsed: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let opts = parsed["data"]["dropdown_options"].as_array().unwrap();
+    let custom_count = opts.iter().filter(|o| o["is_preset"].as_i64() == Some(0)).count();
+    let preset_count = opts.iter().filter(|o| o["is_preset"].as_i64() == Some(1)).count();
+    let disabled_preset_count = opts
+        .iter()
+        .filter(|o| o["is_preset"].as_i64() == Some(1) && o["is_active"].as_i64() == Some(0))
+        .count();
+    assert!(custom_count >= 10, "Expected multiple custom dropdown options, got {custom_count}");
+    assert!(preset_count >= 80, "Expected complete default presets, got {preset_count}");
+    assert!(disabled_preset_count >= 1, "Expected at least one disabled preset option");
+
+    let tasks = parsed["data"]["tasks"].as_array().unwrap();
+    let statuses: std::collections::BTreeSet<&str> = tasks
+        .iter()
+        .filter_map(|t| t["status"].as_str())
+        .collect();
+    for needed in ["Completed", "In Progress", "On Hold", "Not Started"] {
+        assert!(statuses.contains(needed), "Missing realistic status {needed} in showcase tasks");
+    }
+    let overdue_count = tasks
+        .iter()
+        .filter(|t| {
+            let st = t["status"].as_str().unwrap_or("");
+            let done = matches!(st, "Completed" | "Done" | "Submitted");
+            !done
+                && t["due_date"]
+                    .as_str()
+                    .is_some_and(|d| d < "2026-12-29")
+        })
+        .count();
+    assert!(overdue_count >= 2, "Expected realistic overdue tasks, got {overdue_count}");
 }

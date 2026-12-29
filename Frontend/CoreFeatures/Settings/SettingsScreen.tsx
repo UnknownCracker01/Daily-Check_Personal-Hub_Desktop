@@ -39,6 +39,9 @@ export const SettingsScreen: React.FC<{
 }) => {
   const [subTab, setSubTab] = useState<'appearance' | 'preferences' | 'backup' | 'security'>('appearance');
   const [prefs, setPrefs] = useState<Record<string, unknown>>({});
+  const [workingHoursDraft, setWorkingHoursDraft] = useState('8');
+  const [backupIntervalDraft, setBackupIntervalDraft] = useState('7');
+  const [inactivityDaysDraft, setInactivityDaysDraft] = useState('90');
   const [health, setHealth] = useState<{ cipher_version: string; quick_check_ok: boolean; foreign_keys_ok: boolean } | null>(null);
   const [lastBackup, setLastBackup] = useState<string | null>(null);
   const [diag, setDiag] = useState<string | null>(null);
@@ -67,6 +70,9 @@ export const SettingsScreen: React.FC<{
         ipcInvoke<StorageLinkStatus>('storage.status').catch(() => null),
       ]);
       setPrefs(res.preferences);
+      setWorkingHoursDraft(String(res.preferences.working_hours_per_day ?? 8));
+      setBackupIntervalDraft(String(res.preferences.auto_backup_interval_days ?? 7));
+      setInactivityDaysDraft(String(res.preferences.inactivity_delete_days ?? 90));
       setHealth(res.health);
       setLastBackup(res.last_backup_at);
       setLiveStorage(st);
@@ -273,13 +279,43 @@ export const SettingsScreen: React.FC<{
             </div>
             <div className="field">
               <label className="field-label">Working Hours / Day</label>
-              <input type="number" className="input tabular" min={1} max={16} value={Number(prefs.working_hours_per_day ?? 8)} onChange={(e) => updatePref('working_hours_per_day', Number(e.target.value))} />
+              <input
+                type="number"
+                className="input tabular"
+                min={1}
+                max={16}
+                value={workingHoursDraft}
+                onChange={(e) => setWorkingHoursDraft(e.target.value)}
+                onBlur={() => {
+                  const n = Number(workingHoursDraft);
+                  if (Number.isInteger(n) && n >= 1 && n <= 16) {
+                    if (n !== Number(prefs.working_hours_per_day ?? 8)) updatePref('working_hours_per_day', n);
+                  } else {
+                    setWorkingHoursDraft(String(prefs.working_hours_per_day ?? 8));
+                  }
+                }}
+              />
             </div>
           </div>
           <div className="grid-2">
             <div className="field">
               <label className="field-label">Auto-Backup Interval (days)</label>
-              <input type="number" className="input tabular" min={1} max={90} value={Number(prefs.auto_backup_interval_days ?? 7)} onChange={(e) => updatePref('auto_backup_interval_days', Number(e.target.value))} />
+              <input
+                type="number"
+                className="input tabular"
+                min={1}
+                max={90}
+                value={backupIntervalDraft}
+                onChange={(e) => setBackupIntervalDraft(e.target.value)}
+                onBlur={() => {
+                  const n = Number(backupIntervalDraft);
+                  if (Number.isInteger(n) && n >= 1 && n <= 90) {
+                    if (n !== Number(prefs.auto_backup_interval_days ?? 7)) updatePref('auto_backup_interval_days', n);
+                  } else {
+                    setBackupIntervalDraft(String(prefs.auto_backup_interval_days ?? 7));
+                  }
+                }}
+              />
             </div>
             <div className="field">
               <label className="field-label">Default Task View</label>
@@ -419,6 +455,7 @@ export const SettingsScreen: React.FC<{
                   disabled={prefs.auto_delete_enabled === false}
                   onChange={(e) => {
                     if (e.target.value !== 'custom') {
+                      setInactivityDaysDraft(e.target.value);
                       updatePref('inactivity_delete_days', Number(e.target.value));
                     }
                   }}
@@ -438,11 +475,14 @@ export const SettingsScreen: React.FC<{
                   min={1}
                   max={3650}
                   disabled={prefs.auto_delete_enabled === false}
-                  value={Number(prefs.inactivity_delete_days ?? 90)}
-                  onChange={(e) => {
-                    const n = Number(e.target.value);
+                  value={inactivityDaysDraft}
+                  onChange={(e) => setInactivityDaysDraft(e.target.value)}
+                  onBlur={() => {
+                    const n = Number(inactivityDaysDraft);
                     if (Number.isInteger(n) && n >= 1 && n <= 3650) {
-                      updatePref('inactivity_delete_days', n);
+                      if (n !== Number(prefs.inactivity_delete_days ?? 90)) updatePref('inactivity_delete_days', n);
+                    } else {
+                      setInactivityDaysDraft(String(prefs.inactivity_delete_days ?? 90));
                     }
                   }}
                 />

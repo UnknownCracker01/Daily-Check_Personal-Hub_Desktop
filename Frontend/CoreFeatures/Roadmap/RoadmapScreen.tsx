@@ -1,16 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Circle,
+  Clock,
   Download,
   GitBranch,
   GitFork,
   Link2,
+  Maximize,
   Maximize2,
+  Minimize,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Play,
   Plus,
+  Redo2,
   RotateCcw,
   Save,
   Sparkles,
@@ -34,6 +40,27 @@ import { EmptyState, HeaderFilterBar, ModalDialog, ProgressBar } from '../Shared
 interface GraphDraft {
   nodes: RoadmapNode[];
   edges: RoadmapEdge[];
+}
+
+const NODE_WIDTH = 224;
+const NODE_HEIGHT = 96;
+
+function nodeStatusOf(n: RoadmapNode): 'not_started' | 'in_progress' | 'completed' {
+  if (n.completed || n.status === 'completed') return 'completed';
+  if (n.status === 'in_progress') return 'in_progress';
+  return 'not_started';
+}
+
+function nextNodeStatus(current: 'not_started' | 'in_progress' | 'completed'): 'not_started' | 'in_progress' | 'completed' {
+  if (current === 'not_started') return 'in_progress';
+  if (current === 'in_progress') return 'completed';
+  return 'not_started';
+}
+
+function statusBadgeLabel(st: 'not_started' | 'in_progress' | 'completed'): string {
+  if (st === 'completed') return 'Done';
+  if (st === 'in_progress') return 'In Progress';
+  return 'Todo';
 }
 
 function wouldCreateCycle(edges: RoadmapEdge[], fromId: string, toId: string): string[] | null {
@@ -93,8 +120,8 @@ function autoLayoutNodes(nodes: RoadmapNode[], edges: RoadmapEdge[]): RoadmapNod
     groups.get(l)!.push(n);
   }
   const centerX = 560;
-  const colGap = 258;
-  const rowGap = 158;
+  const colGap = 274;
+  const rowGap = 166;
   const out: RoadmapNode[] = [];
   for (const [l, list] of groups.entries()) {
     const totalW = (list.length - 1) * colGap;
@@ -103,7 +130,7 @@ function autoLayoutNodes(nodes: RoadmapNode[], edges: RoadmapEdge[]): RoadmapNod
         ...n,
         layer: l,
         x: Math.round(centerX - totalW / 2 + idx * colGap),
-        y: 60 + l * rowGap,
+        y: 64 + l * rowGap,
       });
     });
   }
@@ -123,16 +150,38 @@ export const RoadmapScreen: React.FC<{
   const [viewTab, setViewTab] = useState<'canvas' | 'queue' | 'quests'>('canvas');
   const active = roadmaps.find((r) => r.id === selectedId) ?? roadmaps[0] ?? null;
 
-  // Local editable builder state with Undo history
+  // Local editable builder state with Undo & Redo history
   const [draft, setDraft] = useState<GraphDraft>({ nodes: [], edges: [] });
   const [history, setHistory] = useState<GraphDraft[]>([]);
+  const [future, setFuture] = useState<GraphDraft[]>([]);
   const [dirty, setDirty] = useState(false);
 
-  // Canvas pan & zoom
+  // Canvas pan, zoom, fullscreen & outline side panel
   const [zoom, setZoom] = useState(0.92);
-  const [pan, setPan] = useState({ x: 20, y: 10 });
+  const [pan, setPan] = useState({ x: 20, y: 18 });
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(true);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null);
+
   const viewportRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{ kind: 'pan' | 'node'; nodeId?: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const edgeLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const panRef = useRef(pan);
+  const zoomRef = useRef(zoom);
+  panRef.current = pan;
+  zoomRef.current = zoom;
+
+  const dragRef = useRef<{
+    kind: 'pan' | 'node';
+    nodeId?: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+    preDragDraft?: GraphDraft;
+  } | null>(null);
 
   // Connect prerequisite visual mode
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
@@ -140,16 +189,20 @@ export const RoadmapScreen: React.FC<{
 
   // Modals
   const [nodeModal, setNodeModal] = useState<RoadmapNode | null>(null);
+  const [linkModalNode, setLinkModalNode] = useState<RoadmapNode | null>(null);
   const [metaModal, setMetaModal] = useState<{ id?: string; title: string; description: string } | null>(null);
   const [forkOpen, setForkOpen] = useState(false);
   const [forkMode, setForkMode] = useState<'keep_skill_mappings' | 'blank_skill_mappings'>('keep_skill_mappings');
   const [newSideQuest, setNewSideQuest] = useState('');
   const [editingQuest, setEditingQuest] = useState<SideQuest | null>(null);
 
+  const anyModalOpen = Boolean(nodeModal || linkModalNode || metaModal || forkOpen || editingQuest);
+
   useEffect(() => {
     if (!active) {
       setDraft({ nodes: [], edges: [] });
       setHistory([]);
+      setFuture([]);
       setDirty(false);
       return;
     }
@@ -157,22 +210,90 @@ export const RoadmapScreen: React.FC<{
     const positioned = needsLayout ? autoLayoutNodes(active.nodes, active.edges) : active.nodes;
     setDraft({ nodes: positioned, edges: active.edges });
     setHistory([]);
+    setFuture([]);
     setDirty(false);
     setConnectSourceId(null);
     setCycleWarning(null);
+    setSelectedNodeId(null);
   }, [active?.id, active?.rev]);
 
-  const pushDraft = (next: GraphDraft) => {
-    setHistory((h) => [...h.slice(-19), draft]);
+  // Smooth trackpad pinch-to-zoom (wheel + ctrlKey/metaKey) & two-finger panning ({ passive: false })
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const rect = vp.getBoundingClientRect();
+        const cursorX = e.clientX - rect.left;
+        const cursorY = e.clientY - rect.top;
+        const oldZoom = zoomRef.current;
+        const factor = Math.exp(-e.deltaY * 0.008);
+        const nextZoom = Math.max(0.3, Math.min(2.0, Number((oldZoom * factor).toFixed(3))));
+        const worldX = (cursorX - panRef.current.x) / oldZoom;
+        const worldY = (cursorY - panRef.current.y) / oldZoom;
+        setZoom(nextZoom);
+        setPan({
+          x: Math.round(cursorX - worldX * nextZoom),
+          y: Math.round(cursorY - worldY * nextZoom),
+        });
+      } else {
+        e.preventDefault();
+        const dx = e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX;
+        const dy = e.shiftKey && e.deltaX === 0 ? 0 : e.deltaY;
+        setPan((prev) => ({
+          x: Math.round(prev.x - dx),
+          y: Math.round(prev.y - dy),
+        }));
+      }
+    };
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      vp.removeEventListener('wheel', onWheel);
+    };
+  }, [active?.id, viewTab, isFullscreen]);
+
+  // Exit True Fullscreen on Escape when no modal is open
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !anyModalOpen) {
+        e.preventDefault();
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreen, anyModalOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (edgeLeaveTimerRef.current) clearTimeout(edgeLeaveTimerRef.current);
+    };
+  }, []);
+
+  const pushDraft = useCallback((next: GraphDraft) => {
+    setHistory((h) => [...h.slice(-24), draft]);
+    setFuture([]);
     setDraft(next);
     setDirty(true);
-  };
+  }, [draft]);
 
   const handleUndo = () => {
     if (history.length === 0) return;
     const prev = history[history.length - 1];
     setHistory((h) => h.slice(0, -1));
+    setFuture((f) => [draft, ...f.slice(0, 24)]);
     setDraft(prev);
+    setDirty(true);
+  };
+
+  const handleRedo = () => {
+    if (future.length === 0) return;
+    const next = future[0];
+    setFuture((f) => f.slice(1));
+    setHistory((h) => [...h.slice(-24), draft]);
+    setDraft(next);
     setDirty(true);
   };
 
@@ -300,8 +421,8 @@ export const RoadmapScreen: React.FC<{
 
   const openAddNode = (parentNode?: RoadmapNode, isBranch = false) => {
     const id = `nd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const x = parentNode ? (parentNode.x ?? 400) + (isBranch ? 255 : 0) : 450;
-    const y = parentNode ? (parentNode.y ?? 80) + (isBranch ? 95 : 155) : 60 + draft.nodes.length * 40;
+    const x = parentNode ? (parentNode.x ?? 400) + (isBranch ? 268 : 0) : 450;
+    const y = parentNode ? (parentNode.y ?? 80) + (isBranch ? 105 : 165) : 64 + draft.nodes.length * 40;
     setNodeModal({
       id,
       title: '',
@@ -343,7 +464,7 @@ export const RoadmapScreen: React.FC<{
     const nextNodes = exists
       ? draft.nodes.map((n) => (n.id === cleanNode.id ? cleanNode : n))
       : [...draft.nodes, cleanNode];
-    let nextEdges = [...draft.edges];
+    const nextEdges = [...draft.edges];
     if (!exists && extra._parentFromId) {
       nextEdges.push({ from: extra._parentFromId, to: cleanNode.id, kind: extra._edgeKind ?? 'prerequisite' });
     }
@@ -357,7 +478,19 @@ export const RoadmapScreen: React.FC<{
       edges: draft.edges.filter((e) => e.from !== nodeId && e.to !== nodeId),
     });
     if (connectSourceId === nodeId) setConnectSourceId(null);
+    if (selectedNodeId === nodeId) setSelectedNodeId(null);
     setNodeModal(null);
+  };
+
+  const cycleNodeStatus = (nodeId: string) => {
+    pushDraft({
+      nodes: draft.nodes.map((n) => {
+        if (n.id !== nodeId) return n;
+        const nextSt = nextNodeStatus(nodeStatusOf(n));
+        return { ...n, status: nextSt, completed: nextSt === 'completed' };
+      }),
+      edges: draft.edges,
+    });
   };
 
   const tryConnectEdge = (fromId: string, toId: string) => {
@@ -383,7 +516,19 @@ export const RoadmapScreen: React.FC<{
     setConnectSourceId(null);
   };
 
+  const toggleEdgeKind = (fromId: string, toId: string) => {
+    pushDraft({
+      nodes: draft.nodes,
+      edges: draft.edges.map((e) =>
+        e.from === fromId && e.to === toId
+          ? { ...e, kind: e.kind === 'branch' ? 'prerequisite' : 'branch' }
+          : e,
+      ),
+    });
+  };
+
   const removeEdge = (fromId: string, toId: string) => {
+    setHoveredEdgeKey(null);
     pushDraft({
       nodes: draft.nodes,
       edges: draft.edges.filter((e) => !(e.from === fromId && e.to === toId)),
@@ -400,23 +545,59 @@ export const RoadmapScreen: React.FC<{
     const vw = vp?.clientWidth ?? 900;
     const vh = vp?.clientHeight ?? 520;
     const minX = Math.min(...draft.nodes.map((n) => n.x ?? 0));
-    const maxX = Math.max(...draft.nodes.map((n) => (n.x ?? 0) + 214));
+    const maxX = Math.max(...draft.nodes.map((n) => (n.x ?? 0) + NODE_WIDTH));
     const minY = Math.min(...draft.nodes.map((n) => n.y ?? 0));
     const maxY = Math.max(...draft.nodes.map((n) => (n.y ?? 0) + 120));
-    const contentW = Math.max(300, maxX - minX + 80);
-    const contentH = Math.max(250, maxY - minY + 80);
-    const nextZoom = Math.max(0.45, Math.min(1.15, Math.min(vw / contentW, vh / contentH)));
+    const contentW = Math.max(300, maxX - minX + 100);
+    const contentH = Math.max(250, maxY - minY + 100);
+    const nextZoom = Math.max(0.35, Math.min(1.15, Math.min(vw / contentW, vh / contentH)));
     setZoom(nextZoom);
     setPan({
-      x: Math.round((vw - contentW * nextZoom) / 2 - (minX - 40) * nextZoom),
-      y: Math.round((vh - contentH * nextZoom) / 2 - (minY - 40) * nextZoom),
+      x: Math.round((vw - contentW * nextZoom) / 2 - (minX - 50) * nextZoom),
+      y: Math.round((vh - contentH * nextZoom) / 2 - (minY - 50) * nextZoom),
     });
   };
 
+  const centerOnNode = (node: RoadmapNode) => {
+    setSelectedNodeId(node.id);
+    if (viewTab !== 'canvas') setViewTab('canvas');
+    const vp = viewportRef.current;
+    const vw = vp?.clientWidth ?? 760;
+    const vh = vp?.clientHeight ?? 520;
+    const cx = (node.x ?? 400) + NODE_WIDTH / 2;
+    const cy = (node.y ?? 80) + NODE_HEIGHT / 2;
+    setPan({
+      x: Math.round(vw / 2 - cx * zoom),
+      y: Math.round(vh / 2 - cy * zoom),
+    });
+  };
+
+  const scheduleEdgeLeave = () => {
+    if (edgeLeaveTimerRef.current) clearTimeout(edgeLeaveTimerRef.current);
+    edgeLeaveTimerRef.current = setTimeout(() => {
+      setHoveredEdgeKey(null);
+    }, 150);
+  };
+
+  const cancelEdgeLeave = () => {
+    if (edgeLeaveTimerRef.current) {
+      clearTimeout(edgeLeaveTimerRef.current);
+      edgeLeaveTimerRef.current = null;
+    }
+  };
+
   const onStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('.roadmap-node-card, button, select')) return;
-    dragRef.current = { kind: 'pan', startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if ((e.target as HTMLElement).closest('.roadmap-node-card, .roadmap-edge-floating-pill, button, select')) return;
+    setSelectedNodeId(null);
+    dragRef.current = {
+      kind: 'pan',
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: pan.x,
+      origY: pan.y,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
   };
 
   const onStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -424,6 +605,7 @@ export const RoadmapScreen: React.FC<{
     if (!d) return;
     const dx = e.clientX - d.startX;
     const dy = e.clientY - d.startY;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) d.moved = true;
     if (d.kind === 'pan') {
       setPan({ x: d.origX + dx, y: d.origY + dy });
     } else if (d.kind === 'node' && d.nodeId) {
@@ -438,16 +620,38 @@ export const RoadmapScreen: React.FC<{
   };
 
   const onStagePointerUp = () => {
+    const d = dragRef.current;
+    if (d?.kind === 'node' && d.moved && d.preDragDraft) {
+      setHistory((h) => [...h.slice(-24), d.preDragDraft!]);
+      setFuture([]);
+    }
     dragRef.current = null;
   };
 
   const sideQuests = active?.side_quests ?? [];
+
+  const connectedIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const e of draft.edges) {
+      s.add(e.from);
+      s.add(e.to);
+    }
+    return s;
+  }, [draft.edges]);
+
+  const segregatedOutline = useMemo(() => {
+    const requiredPath = draft.nodes.filter((n) => connectedIds.has(n.id) && n.required);
+    const optionalBranches = draft.nodes.filter((n) => connectedIds.has(n.id) && !n.required);
+    const unconnected = draft.nodes.filter((n) => !connectedIds.has(n.id));
+    return { requiredPath, optionalBranches, unconnected };
+  }, [draft.nodes, connectedIds]);
+
   const nextUnblocked = useMemo(() => {
     const doneSet = new Set(draft.nodes.filter((n) => n.completed).map((n) => n.id));
     const reqSet = new Set(draft.nodes.filter((n) => n.required).map((n) => n.id));
     return draft.nodes.filter((n) => {
       if (n.completed) return false;
-      const preds = draft.edges.filter((e) => e.to === n.id && reqSet.has(e.from));
+      const preds = draft.edges.filter((e) => e.to === n.id && e.kind !== 'branch' && reqSet.has(e.from));
       return preds.every((e) => doneSet.has(e.from));
     });
   }, [draft]);
@@ -456,12 +660,37 @@ export const RoadmapScreen: React.FC<{
   const reqDone = draft.nodes.filter((n) => n.required && n.completed).length;
   const reqPct = reqTotal === 0 ? 0 : Math.round((reqDone * 100) / reqTotal);
 
+  const hoveredEdgeMeta = useMemo(() => {
+    if (!hoveredEdgeKey) return null;
+    const edge = draft.edges.find((e) => `${e.from}->${e.to}` === hoveredEdgeKey);
+    if (!edge) return null;
+    const src = draft.nodes.find((n) => n.id === edge.from);
+    const dst = draft.nodes.find((n) => n.id === edge.to);
+    if (!src || !dst) return null;
+    const x1 = (src.x ?? 0) + NODE_WIDTH / 2;
+    const y1 = (src.y ?? 0) + NODE_HEIGHT;
+    const x2 = (dst.x ?? 0) + NODE_WIDTH / 2;
+    const y2 = dst.y ?? 0;
+    return {
+      edge,
+      mx: (x1 + x2) / 2,
+      my: (y1 + y2) / 2,
+    };
+  }, [hoveredEdgeKey, draft.edges, draft.nodes]);
+
+  const renderOutlineStatusIcon = (node: RoadmapNode) => {
+    const st = nodeStatusOf(node);
+    if (st === 'completed') return <CheckCircle2 size={13} color="var(--success)" />;
+    if (st === 'in_progress') return <Clock size={13} color="var(--accent)" />;
+    return <Circle size={13} color="var(--text-muted)" />;
+  };
+
   return (
     <div>
       <div className="page-header">
         <div>
           <h1 className="page-title">Visual Roadmap Builder</h1>
-          <p className="page-subtitle">roadmap.sh-style interactive DAG canvas with nodes, forks/branches, prerequisites, cycle prevention, and file import/export.</p>
+          <p className="page-subtitle">roadmap.sh-style interactive DAG canvas with pinch-zoom/pan, fullscreen mode, segregated outline panel, and hover floating action bars.</p>
         </div>
         <div className="row-actions">
           <button type="button" className="btn btn-primary" disabled={writeFrozen} onClick={() => setMetaModal({ title: '', description: '' })}>
@@ -536,6 +765,7 @@ export const RoadmapScreen: React.FC<{
                 )}
                 <button className="btn btn-sm" onClick={() => handleExportFile('markdown')}><Download size={13} /> Export MD</button>
                 <button className="btn btn-sm" disabled={history.length === 0} onClick={handleUndo}><RotateCcw size={13} /> Undo</button>
+                <button className="btn btn-sm" disabled={future.length === 0} onClick={handleRedo}><Redo2 size={13} /> Redo</button>
                 <button className="btn btn-primary btn-sm" disabled={writeFrozen || !dirty} onClick={handleSaveGraph}>
                   <Save size={13} /> {dirty ? 'Save Changes*' : 'Saved'}
                 </button>
@@ -550,16 +780,20 @@ export const RoadmapScreen: React.FC<{
           </div>
 
           {viewTab === 'canvas' && (
-            <div className="card" style={{ padding: 12 }}>
-              <div className="flex-between mb-2">
+            <div
+              className={`card roadmap-builder-shell ${isFullscreen ? 'is-fullscreen' : ''}`}
+              style={isFullscreen ? undefined : { padding: 12 }}
+              data-fullscreen={isFullscreen ? 'true' : 'false'}
+            >
+              <div className="flex-between">
                 <div className="row-actions">
                   <button type="button" className="btn btn-primary btn-sm" disabled={writeFrozen} onClick={() => openAddNode()}>
                     <Plus size={13} /> Add Node
                   </button>
                   <button
                     type="button"
-                    className={`btn btn-sm ${connectSourceId ? 'btn-primary' : ''}`}
-                    onClick={() => setConnectSourceId(connectSourceId ? null : '')}
+                    className={`btn btn-sm ${connectSourceId !== null ? 'btn-primary' : ''}`}
+                    onClick={() => setConnectSourceId(connectSourceId !== null ? null : '')}
                   >
                     <Link2 size={13} /> {connectSourceId !== null ? 'Click source → target (Cancel)' : 'Connect Edge'}
                   </button>
@@ -570,147 +804,363 @@ export const RoadmapScreen: React.FC<{
                   >
                     Auto-Layout
                   </button>
+                  {isFullscreen && (
+                    <>
+                      <button type="button" className="btn btn-sm" disabled={history.length === 0} onClick={handleUndo}><RotateCcw size={13} /> Undo</button>
+                      <button type="button" className="btn btn-sm" disabled={future.length === 0} onClick={handleRedo}><Redo2 size={13} /> Redo</button>
+                      <button type="button" className="btn btn-primary btn-sm" disabled={writeFrozen || !dirty} onClick={handleSaveGraph}>
+                        <Save size={13} /> {dirty ? 'Save*' : 'Saved'}
+                      </button>
+                    </>
+                  )}
                 </div>
                 <div className="row-actions">
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setZoom((z) => Math.max(0.45, z - 0.1))} aria-label="Zoom out"><ZoomOut size={14} /></button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setZoom((z) => Math.max(0.3, Number((z - 0.1).toFixed(2))))} aria-label="Zoom out"><ZoomOut size={14} /></button>
                   <span className="small tabular muted">{Math.round(zoom * 100)}%</span>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setZoom((z) => Math.min(1.5, z + 0.1))} aria-label="Zoom in"><ZoomIn size={14} /></button>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={handleFitView} title="Fit to view"><Maximize2 size={14} /></button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setZoom((z) => Math.min(2.0, Number((z + 0.1).toFixed(2))))} aria-label="Zoom in"><ZoomIn size={14} /></button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={handleFitView} title="Fit to view" aria-label="Fit to view"><Maximize2 size={14} /></button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setOutlineOpen((v) => !v)}
+                    aria-label={outlineOpen ? 'Hide outline panel' : 'Show outline panel'}
+                    title={outlineOpen ? 'Collapse outline panel' : 'Expand outline panel'}
+                  >
+                    {outlineOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+                    Outline
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${isFullscreen ? 'btn-primary' : ''}`}
+                    onClick={() => setIsFullscreen((v) => !v)}
+                    aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                    title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Expand Roadmap Fullscreen'}
+                  >
+                    {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
+                    {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                  </button>
                 </div>
               </div>
 
-              <div
-                ref={viewportRef}
-                className="roadmap-canvas-viewport"
-                onPointerDown={onStagePointerDown}
-                onPointerMove={onStagePointerMove}
-                onPointerUp={onStagePointerUp}
-              >
-                <div className="roadmap-canvas-stage" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}>
-                  <svg width="2400" height="2200" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
-                    <defs>
-                      <marker id="rm-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                        <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)" />
-                      </marker>
-                    </defs>
-                    {draft.edges.map((edge) => {
-                      const src = draft.nodes.find((n) => n.id === edge.from);
-                      const dst = draft.nodes.find((n) => n.id === edge.to);
-                      if (!src || !dst) return null;
-                      const x1 = (src.x ?? 0) + 107;
-                      const y1 = (src.y ?? 0) + 92;
-                      const x2 = (dst.x ?? 0) + 107;
-                      const y2 = (dst.y ?? 0);
-                      const midY = (y1 + y2) / 2;
-                      const d = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-                      const mx = (x1 + x2) / 2;
-                      const my = midY;
+              <div className={`roadmap-builder-body ${outlineOpen ? '' : 'outline-closed'}`}>
+                <div
+                  ref={viewportRef}
+                  className="roadmap-canvas-viewport"
+                  onPointerDown={onStagePointerDown}
+                  onPointerMove={onStagePointerMove}
+                  onPointerUp={onStagePointerUp}
+                  aria-label="Interactive roadmap canvas"
+                >
+                  <div className="roadmap-canvas-stage" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}>
+                    <svg width="2400" height="2200" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+                      <defs>
+                        <marker id="rm-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)" />
+                        </marker>
+                        <marker id="rm-arrow-branch" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--chart-2)" />
+                        </marker>
+                      </defs>
+                      {draft.edges.map((edge) => {
+                        const src = draft.nodes.find((n) => n.id === edge.from);
+                        const dst = draft.nodes.find((n) => n.id === edge.to);
+                        if (!src || !dst) return null;
+                        const x1 = (src.x ?? 0) + NODE_WIDTH / 2;
+                        const y1 = (src.y ?? 0) + NODE_HEIGHT;
+                        const x2 = (dst.x ?? 0) + NODE_WIDTH / 2;
+                        const y2 = dst.y ?? 0;
+                        const midY = (y1 + y2) / 2;
+                        const d = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+                        const edgeKey = `${edge.from}->${edge.to}`;
+                        const isBranch = edge.kind === 'branch';
+                        const isHovered = hoveredEdgeKey === edgeKey;
+                        return (
+                          <g
+                            key={edgeKey}
+                            style={{ pointerEvents: 'stroke' }}
+                            onMouseEnter={() => {
+                              cancelEdgeLeave();
+                              setHoveredEdgeKey(edgeKey);
+                            }}
+                            onMouseLeave={scheduleEdgeLeave}
+                          >
+                            {/* Wide transparent hit area for effortless edge hover */}
+                            <path
+                              d={d}
+                              fill="none"
+                              stroke="transparent"
+                              strokeWidth="18"
+                              style={{ cursor: 'pointer' }}
+                              aria-label={`Edge from ${src.title} to ${dst.title}`}
+                            />
+                            <path
+                              d={d}
+                              fill="none"
+                              stroke={isBranch ? 'var(--chart-2)' : 'var(--accent)'}
+                              strokeWidth={isHovered ? '3.5' : '2.5'}
+                              strokeDasharray={isBranch ? '6 5' : undefined}
+                              markerEnd={isBranch ? 'url(#rm-arrow-branch)' : 'url(#rm-arrow)'}
+                              style={{ pointerEvents: 'none' }}
+                            />
+                          </g>
+                        );
+                      })}
+                    </svg>
+
+                    {/* Floating Edge Action Pill on Hover */}
+                    {hoveredEdgeMeta && (
+                      <div
+                        className="roadmap-edge-floating-pill"
+                        role="toolbar"
+                        aria-label="Edge actions"
+                        style={{ left: hoveredEdgeMeta.mx, top: hoveredEdgeMeta.my }}
+                        onMouseEnter={cancelEdgeLeave}
+                        onMouseLeave={scheduleEdgeLeave}
+                      >
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '2px 7px', fontSize: 11 }}
+                          onClick={() => toggleEdgeKind(hoveredEdgeMeta.edge.from, hoveredEdgeMeta.edge.to)}
+                        >
+                          {hoveredEdgeMeta.edge.kind === 'branch' ? 'Optional → Required' : 'Required → Optional'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '2px 6px' }}
+                          aria-label="Delete Edge"
+                          title="Delete Edge"
+                          onClick={() => removeEdge(hoveredEdgeMeta.edge.from, hoveredEdgeMeta.edge.to)}
+                        >
+                          <Trash2 size={12} color="var(--danger)" />
+                        </button>
+                      </div>
+                    )}
+
+                    {draft.nodes.map((node) => {
+                      const isSource = connectSourceId === node.id;
+                      const isSelected = selectedNodeId === node.id;
+                      const showBar = hoveredNodeId === node.id || isSelected || isSource;
+                      const st = nodeStatusOf(node);
+                      const linkedTask = tasks.find((t) => t.id === node.task_id);
+                      const linkedSkill = skills.find((s) => s.id === node.skill_id);
                       return (
-                        <g key={`${edge.from}->${edge.to}`} style={{ pointerEvents: 'all' }}>
-                          <path
-                            d={d}
-                            fill="none"
-                            stroke={edge.kind === 'branch' ? 'var(--chart-2)' : 'var(--accent)'}
-                            strokeWidth="2.5"
-                            strokeDasharray={edge.kind === 'branch' ? '6 5' : undefined}
-                            markerEnd="url(#rm-arrow)"
-                          />
-                          <circle
-                            cx={mx}
-                            cy={my}
-                            r="9"
-                            fill="var(--bg-surface)"
-                            stroke="var(--danger)"
-                            strokeWidth="1.5"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => removeEdge(edge.from, edge.to)}
-                          />
-                          <text x={mx} y={my + 4} textAnchor="middle" fontSize="11" fill="var(--danger)" style={{ cursor: 'pointer' }} onClick={() => removeEdge(edge.from, edge.to)}>
-                            ×
-                          </text>
-                        </g>
+                        <div
+                          key={node.id}
+                          className={`roadmap-node-card ${st === 'completed' ? 'completed' : st === 'in_progress' ? 'in-progress' : ''} ${!node.required ? 'optional' : ''} ${isSource ? 'connect-source' : ''} ${isSelected ? 'selected' : ''}`}
+                          style={{ left: node.x ?? 400, top: node.y ?? 60 }}
+                          onMouseEnter={() => setHoveredNodeId(node.id)}
+                          onMouseLeave={() => setHoveredNodeId((prev) => (prev === node.id ? null : prev))}
+                          onFocus={() => setHoveredNodeId(node.id)}
+                          onClick={() => setSelectedNodeId(node.id)}
+                          onPointerDown={(e) => {
+                            if ((e.target as HTMLElement).closest('button, .roadmap-node-floating-bar')) return;
+                            if (connectSourceId !== null) {
+                              e.stopPropagation();
+                              if (!connectSourceId) setConnectSourceId(node.id);
+                              else tryConnectEdge(connectSourceId, node.id);
+                              return;
+                            }
+                            e.stopPropagation();
+                            setSelectedNodeId(node.id);
+                            dragRef.current = {
+                              kind: 'node',
+                              nodeId: node.id,
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              origX: node.x ?? 400,
+                              origY: node.y ?? 60,
+                              moved: false,
+                              preDragDraft: draft,
+                            };
+                          }}
+                        >
+                          {/* Rich Hover Floating Node Toolbar */}
+                          {showBar && (
+                            <div
+                              className="roadmap-node-floating-bar"
+                              role="toolbar"
+                              aria-label={`Actions for ${node.title}`}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button type="button" className="btn btn-ghost btn-sm" title="Edit node" aria-label="Edit" onClick={() => setNodeModal(node)}>
+                                <Pencil size={12} />
+                              </button>
+                              <button type="button" className="btn btn-ghost btn-sm" title="Add child step" aria-label="Add Child" onClick={() => openAddNode(node, false)}>
+                                <Plus size={12} />
+                              </button>
+                              <button type="button" className="btn btn-ghost btn-sm" title="Add branch / optional child" aria-label="Add Branch / Child" onClick={() => openAddNode(node, true)}>
+                                <GitFork size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className={`btn btn-ghost btn-sm ${isSource ? 'badge-accent' : ''}`}
+                                title={connectSourceId && connectSourceId !== node.id ? 'Connect from selected source to this node' : 'Connect Edge from this node'}
+                                aria-label="Connect Edge"
+                                onClick={() => {
+                                  if (connectSourceId && connectSourceId !== node.id) {
+                                    tryConnectEdge(connectSourceId, node.id);
+                                  } else {
+                                    setConnectSourceId(isSource ? null : node.id);
+                                  }
+                                }}
+                              >
+                                <Link2 size={12} />
+                              </button>
+                              <button type="button" className="btn btn-ghost btn-sm" title="Cycle status (Todo → In Progress → Done)" aria-label="Cycle Status" onClick={() => cycleNodeStatus(node.id)}>
+                                {st === 'completed' ? <CheckCircle2 size={12} color="var(--success)" /> : st === 'in_progress' ? <Clock size={12} color="var(--accent)" /> : <Circle size={12} />}
+                              </button>
+                              <button type="button" className="btn btn-ghost btn-sm" title="Link Skill / Task" aria-label="Link Skill/Task" onClick={() => setLinkModalNode(node)}>
+                                <Sparkles size={12} />
+                              </button>
+                              <button type="button" className="btn btn-ghost btn-sm" title="Delete node" aria-label="Delete" onClick={() => deleteNode(node.id)}>
+                                <Trash2 size={12} color="var(--danger)" />
+                              </button>
+                            </div>
+                          )}
+
+                          <div className="flex-between mb-1">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ padding: 0, fontWeight: 700, textAlign: 'left', flex: 1, justifyContent: 'flex-start', minWidth: 0 }}
+                              onClick={() => cycleNodeStatus(node.id)}
+                            >
+                              {renderOutlineStatusIcon(node)}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.title}</span>
+                            </button>
+                          </div>
+                          <div className="flex-row small muted" style={{ gap: 4, marginBottom: 4 }}>
+                            <span className="badge" style={{ fontSize: 10 }}>{node.required ? 'Required' : 'Optional'}</span>
+                            <span className={`badge ${st === 'completed' ? 'badge-success' : st === 'in_progress' ? 'badge-accent' : ''}`} style={{ fontSize: 10 }}>
+                              {statusBadgeLabel(st)}
+                            </span>
+                            <span className="badge" style={{ fontSize: 10 }}>{formatMinutes(node.estimated_minutes)}</span>
+                          </div>
+                          {(linkedSkill || linkedTask) && (
+                            <div className="small muted" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {linkedSkill ? `Skill: ${linkedSkill.skill_name}` : ''}
+                              {linkedSkill && linkedTask ? ' · ' : ''}
+                              {linkedTask ? `Task: ${linkedTask.status}` : ''}
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
-                  </svg>
-
-                  {draft.nodes.map((node) => {
-                    const isSource = connectSourceId === node.id;
-                    const linkedTask = tasks.find((t) => t.id === node.task_id);
-                    const linkedSkill = skills.find((s) => s.id === node.skill_id);
-                    return (
-                      <div
-                        key={node.id}
-                        className={`roadmap-node-card ${node.completed ? 'completed' : node.status === 'in_progress' ? 'in-progress' : ''} ${!node.required ? 'optional' : ''} ${isSource ? 'connect-source' : ''}`}
-                        style={{ left: node.x ?? 400, top: node.y ?? 60 }}
-                        onPointerDown={(e) => {
-                          if ((e.target as HTMLElement).closest('button')) return;
-                          if (connectSourceId !== null) {
-                            e.stopPropagation();
-                            if (!connectSourceId) setConnectSourceId(node.id);
-                            else tryConnectEdge(connectSourceId, node.id);
-                            return;
-                          }
-                          e.stopPropagation();
-                          dragRef.current = {
-                            kind: 'node',
-                            nodeId: node.id,
-                            startX: e.clientX,
-                            startY: e.clientY,
-                            origX: node.x ?? 400,
-                            origY: node.y ?? 60,
-                          };
-                        }}
-                      >
-                        <div className="flex-between mb-1">
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            style={{ padding: 0, fontWeight: 700, textAlign: 'left', flex: 1, justifyContent: 'flex-start' }}
-                            onClick={() =>
-                              pushDraft({
-                                nodes: draft.nodes.map((n) =>
-                                  n.id === node.id
-                                    ? { ...n, completed: !n.completed, status: !n.completed ? 'completed' : 'not_started' }
-                                    : n,
-                                ),
-                                edges: draft.edges,
-                              })
-                            }
-                          >
-                            {node.completed ? <CheckCircle2 size={15} color="var(--success)" /> : <Circle size={15} />}
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.title}</span>
-                          </button>
-                        </div>
-                        <div className="flex-row small muted" style={{ gap: 4, marginBottom: 6 }}>
-                          <span className="badge" style={{ fontSize: 10 }}>{node.required ? 'Required' : 'Optional'}</span>
-                          <span className="badge" style={{ fontSize: 10 }}>{formatMinutes(node.estimated_minutes)}</span>
-                        </div>
-                        {(linkedSkill || linkedTask) && (
-                          <div className="small muted" style={{ fontSize: 11, marginBottom: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {linkedSkill ? `Skill: ${linkedSkill.skill_name}` : ''}
-                            {linkedTask ? ` · Task: ${linkedTask.status}` : ''}
-                          </div>
-                        )}
-                        <div className="flex-between">
-                          <div className="row-actions" style={{ gap: 3 }}>
-                            <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '2px 5px' }} title="Edit node" onClick={() => setNodeModal(node)}>
-                              <Pencil size={12} />
-                            </button>
-                            <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '2px 5px' }} title="Add branch/fork" onClick={() => openAddNode(node, true)}>
-                              <GitFork size={12} />
-                            </button>
-                            <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '2px 5px' }} title="Delete node" onClick={() => deleteNode(node.id)}>
-                              <Trash2 size={12} color="var(--danger)" />
-                            </button>
-                          </div>
-                          <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '2px 5px' }} title="Add child step" onClick={() => openAddNode(node, false)}>
-                            <Plus size={12} />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  </div>
                 </div>
+
+                {/* Collapsible Segregated Nodes Side Panel */}
+                {outlineOpen && (
+                  <aside className="roadmap-outline-panel" aria-label="Segregated roadmap nodes outline">
+                    <div>
+                      <div className="roadmap-outline-group-title">
+                        <span>Required Path</span>
+                        <span className="filter-pill-count">{segregatedOutline.requiredPath.length}</span>
+                      </div>
+                      {segregatedOutline.requiredPath.length === 0 ? (
+                        <div className="small muted">No connected required nodes yet.</div>
+                      ) : (
+                        segregatedOutline.requiredPath.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            className={`roadmap-outline-item ${selectedNodeId === n.id ? 'selected' : ''}`}
+                            onClick={() => centerOnNode(n)}
+                          >
+                            <span className="flex-row" style={{ gap: 6, minWidth: 0 }}>
+                              {renderOutlineStatusIcon(n)}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.title}</span>
+                            </span>
+                            <span className="badge" style={{ fontSize: 10 }}>{statusBadgeLabel(nodeStatusOf(n))}</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="roadmap-outline-group-title">
+                        <span>Optional / Branches</span>
+                        <span className="filter-pill-count">{segregatedOutline.optionalBranches.length}</span>
+                      </div>
+                      {segregatedOutline.optionalBranches.length === 0 ? (
+                        <div className="small muted">No optional branches yet.</div>
+                      ) : (
+                        segregatedOutline.optionalBranches.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            className={`roadmap-outline-item ${selectedNodeId === n.id ? 'selected' : ''}`}
+                            onClick={() => centerOnNode(n)}
+                          >
+                            <span className="flex-row" style={{ gap: 6, minWidth: 0 }}>
+                              {renderOutlineStatusIcon(n)}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.title}</span>
+                            </span>
+                            <span className="badge" style={{ fontSize: 10 }}>{statusBadgeLabel(nodeStatusOf(n))}</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="roadmap-outline-group-title">
+                        <span>Unconnected</span>
+                        <span className="filter-pill-count">{segregatedOutline.unconnected.length}</span>
+                      </div>
+                      {segregatedOutline.unconnected.length === 0 ? (
+                        <div className="small muted">Every node is connected to the graph.</div>
+                      ) : (
+                        segregatedOutline.unconnected.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            className={`roadmap-outline-item ${selectedNodeId === n.id ? 'selected' : ''}`}
+                            onClick={() => centerOnNode(n)}
+                          >
+                            <span className="flex-row" style={{ gap: 6, minWidth: 0 }}>
+                              {renderOutlineStatusIcon(n)}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.title}</span>
+                            </span>
+                            <span className="badge badge-warning" style={{ fontSize: 10 }}>{statusBadgeLabel(nodeStatusOf(n))}</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="roadmap-outline-group-title">
+                        <span>Off-Roadmap Side Quests</span>
+                        <span className="filter-pill-count">{sideQuests.length}</span>
+                      </div>
+                      {sideQuests.length === 0 ? (
+                        <div className="small muted">No side quests added yet.</div>
+                      ) : (
+                        sideQuests.map((sq) => (
+                          <div key={sq.id} className="roadmap-outline-item" style={{ cursor: 'default' }}>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ padding: 0, textDecoration: sq.completed ? 'line-through' : 'none', minWidth: 0, flex: 1, justifyContent: 'flex-start' }}
+                              disabled={writeFrozen}
+                              onClick={async () => {
+                                await ipcInvoke('roadmaps.toggle_side_quest', { roadmap_id: active.id, side_quest_id: sq.id });
+                                onRefresh();
+                              }}
+                            >
+                              {sq.completed ? <CheckCircle2 size={13} color="var(--success)" /> : <Circle size={13} />}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sq.title}</span>
+                            </button>
+                            <span className={`badge ${sq.completed ? 'badge-success' : ''}`} style={{ fontSize: 10 }}>
+                              {sq.completed ? 'Done' : 'Open'}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </aside>
+                )}
               </div>
             </div>
           )}
@@ -863,6 +1313,64 @@ export const RoadmapScreen: React.FC<{
               <span>Required milestone (uncheck for optional branch)</span>
             </label>
           </form>
+        </ModalDialog>
+      )}
+
+      {/* Quick Link Skill / Task Modal */}
+      {linkModalNode && (
+        <ModalDialog
+          title={`Link Skill / Task — ${linkModalNode.title}`}
+          size="sm"
+          onClose={() => setLinkModalNode(null)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setLinkModalNode(null)}>Cancel</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  pushDraft({
+                    nodes: draft.nodes.map((n) =>
+                      n.id === linkModalNode.id
+                        ? { ...n, skill_id: linkModalNode.skill_id || null, task_id: linkModalNode.task_id || null }
+                        : n,
+                    ),
+                    edges: draft.edges,
+                  });
+                  setLinkModalNode(null);
+                }}
+              >
+                Save Links
+              </button>
+            </>
+          }
+        >
+          <div className="field">
+            <label className="field-label">Linked Skill</label>
+            <select
+              className="select"
+              value={linkModalNode.skill_id ?? ''}
+              onChange={(e) => setLinkModalNode({ ...linkModalNode, skill_id: e.target.value || null })}
+            >
+              <option value="">None</option>
+              {skills.filter((s) => !s.archived).map((s) => (
+                <option key={s.id} value={s.id}>{s.skill_name}</option>
+              ))}
+            </select>
+          </div>
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label className="field-label">Linked Task</label>
+            <select
+              className="select"
+              value={linkModalNode.task_id ?? ''}
+              onChange={(e) => setLinkModalNode({ ...linkModalNode, task_id: e.target.value || null })}
+            >
+              <option value="">None</option>
+              {tasks.filter((t) => !t.archived).map((t) => (
+                <option key={t.id} value={t.id}>{t.task_name} ({t.status})</option>
+              ))}
+            </select>
+          </div>
         </ModalDialog>
       )}
 
